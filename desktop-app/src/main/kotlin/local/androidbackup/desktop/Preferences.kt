@@ -1,0 +1,42 @@
+package local.androidbackup.desktop
+
+import java.io.IOException
+import java.nio.file.*
+import java.util.Properties
+
+object Product {
+    const val name = "Android Backup"
+    const val id = "android-backup"
+    const val toolsPage = "https://developer.android.com/tools/releases/platform-tools"
+}
+
+enum class Theme { System, Light, Dark }
+data class Preferences(val theme: Theme = Theme.System, val adbPath: String = "", val attemptWithoutRoot: Boolean = true)
+
+class PreferenceFile(private val file: Path) {
+    fun load(): Preferences {
+        if (Files.notExists(file)) return Preferences()
+        val data = Properties()
+        Files.newInputStream(file).use(data::load)
+        return Preferences(Theme.entries.find { it.name == data.getProperty("theme") } ?: Theme.System,
+            data.getProperty("adbPath", ""), data.getProperty("attemptWithoutRoot")?.toBooleanStrictOrNull() ?: true)
+    }
+
+    fun save(prefs: Preferences) {
+        Files.createDirectories(file.parent)
+        val tmp = Files.createTempFile(file.parent, ".preferences-", ".tmp")
+        try {
+            val data = Properties().apply {
+                setProperty("theme", prefs.theme.name)
+                setProperty("adbPath", prefs.adbPath)
+                setProperty("attemptWithoutRoot", prefs.attemptWithoutRoot.toString())
+            }
+            Files.newOutputStream(tmp).use { data.store(it, null) }
+            try {
+                Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally { Files.deleteIfExists(tmp) }
+    }
+}

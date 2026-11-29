@@ -1,0 +1,171 @@
+package local.androidbackup.device
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import local.androidbackup.adb.*
+import local.androidbackup.core.*
+
+interface DeviceBridge {
+    suspend fun devices(): Inventory
+    suspend fun inspect(target: DeviceSession, checkExistingRoot: Boolean, progress: (ProbeProgress) -> Unit): Inspection
+    suspend fun pair(endpoint: String, code: String)
+    suspend fun connect(endpoint: String)
+    suspend fun discoverWireless(): List<String>
+}
+
+data class ProbeProgress(val phase: String, val completed: Int, val total: Int)
+
+class AndroidBridge(private val installation: Installation, private val runner: CommandRunner) : DeviceBridge {
+    private suspend fun run(args: List<String>, input: String? = null, timeout: Long = 8_000) =
+        runner.execute(Command(installation.path, args, input, timeout))
+
+    override suspend fun devices() = withContext(Dispatchers.Default) {
+        parseInventory(run(listOf("devices", "-l")).checked())
+    }
+
+    override suspend fun pair(endpoint: String, code: String) {
+        val address = validateEndpoint(endpoint)
+        if (!code.matches(Regex("[0-9]{6}"))) throw AdbFailure("Enter the six-digit code currently shown on the device.")
+        val reply = run(listOf("pair", address), "$code\n", 25_000)
+        if (reply.exit != 0 || !Regex("""(?:^|\s)Successfully paired to\s""").containsMatchIn(reply.out))
+            throw AdbFailure("Pairing failed. Check the current pairing port and code, then try again.")
+    }
+
+    override suspend fun connect(endpoint: String) {
+        val address = validateEndpoint(endpoint)
+        val reply = run(listOf("connect", address), timeout = 15_000)
+        if (reply.exit != 0 || !Regex("""(?:already )?connected to \Q$address\E""").matches(reply.out.trim()))
+            throw AdbFailure("Connection failed. Use the connection port shown on the device and check the network.")
+    }
+
+    override suspend fun discoverWireless(): List<String> {
+        val output = run(listOf("mdns", "services")).checked()
+        if (!output.lineSequence().firstOrNull().orEmpty().startsWith("List of discovered mdns services", true))
+            throw AdbFailure("mDNS discovery is unavailable with this ADB installation. Enter the endpoint manually.")
+        return output.lineSequence().drop(1).mapNotNull { line ->
+            val fields = line.trim().split(Regex("""\s+"""))
+            val kind = when (fields.getOrNull(1)?.trimEnd('.')) {
+                "_adb-tls-pairing._tcp" -> "Pair"
+                "_adb-tls-connect._tcp" -> "Connect"
+                else -> return@mapNotNull null
+            }
+            val endpoint = try { validateEndpoint(fields.last()) } catch (_: AdbFailure) { return@mapNotNull null }
+            "$kind • $endpoint"
+        }.distinct().toList()
+    }
+
+    private suspend fun command(target: DeviceSession, args: List<String>, timeout: Long = 8_000) =
+        run(listOf("-t", target.transportId.toString()) + args, timeout = timeout)
+
+    private suspend fun validate(target: DeviceSession) {
+        if (!devices().contains(target) || command(target, listOf("get-serialno")).checked() != target.serial)
+            throw SessionLost()
+    }
+
+    override suspend fun inspect(target: DeviceSession, checkExistingRoot: Boolean, progress: (ProbeProgress) -> Unit): Inspection {
+        val total = 6
+        val warnings = mutableListOf<String>()
+        val fields = linkedMapOf<String, String?>()
+        fun step(name: String, completed: Int) = progress(ProbeProgress(name, completed, total))
+        suspend fun shell(vararg args: String) = command(target, listOf("shell") + args)
+        suspend fun optional(label: String, vararg args: String): String? {
+            val reply = shell(*args)
+            val value = reply.out.trim().takeIf { reply.exit == 0 && it.isNotBlank() }
+            if (value == null) warnings += "$label unavailable on this device."
+            return value
+        }
+        fun clean(value: String?) = value?.takeIf { it.length <= 512 && it.none(Char::isISOControl) }
+        suspend fun currentUser() = optional("Current user", "am", "get-current-user")?.toIntOrNull()?.takeIf { it >= 0 }
+
+        step("Checking selected connection", 0)
+        validate(target)
+        step("Reading Android properties", 1)
+        val properties = mapOf("Manufacturer" to "ro.product.manufacturer", "Model" to "ro.product.model",
+            "Android" to "ro.build.version.release", "API level" to "ro.build.version.sdk",
+            "Security patch" to "ro.build.version.security_patch", "CPU ABIs" to "ro.product.cpu.abilist",
+            "Build fingerprint" to "ro.build.fingerprint")
+        for ((label, key) in properties) fields[label] = clean(optional(label, "getprop", key))
+        fields["Kernel"] = clean(optional("Kernel", "uname", "-r"))
+        step("Reading users and package inventory", 2)
+        val user = currentUser()
+        fields["Current user"] = user?.toString()
+        fields["Visible user IDs"] = optional("User list", "pm", "list", "users")?.let {
+            Regex("""UserInfo\{(\d+):""").findAll(it).map { m -> m.groupValues[1] }.distinct().joinToString(", ").ifEmpty { null }
+        }
+        val count = user?.let {
+            val reply = shell("pm", "list", "packages", "--user", it.toString())
+            withContext(Dispatchers.Default) { parsePackageCount(reply) }
+        }
+        if (count == null) warnings += "Package count unavailable for the current Android user."
+        step("Reading battery, memory and storage", 3)
+        fields["Battery"] = optional("Battery", "dumpsys", "battery")?.let(::batteryPercent)
+        fields["RAM"] = optional("Memory", "cat", "/proc/meminfo")?.let {
+            Regex("""(?m)^MemTotal:\s*(\d+) kB\s*$""").find(it)?.groupValues?.get(1)?.let { size -> "$size KiB" }
+        }
+        fields["Available data storage"] = optional("Data storage", "df", "-k", "/data")?.let { result ->
+            result.lineSequence().map { it.trim().split(Regex("""\s+""")) }.lastOrNull {
+                it.size >= 6 && it.last() == "/data" && it[3].toLongOrNull()?.let { size -> size >= 0 } == true
+            }?.get(3)?.let { "$it KiB" }
+        }
+        val features = command(target, listOf("features"))
+        fields["ADB features"] = if (features.exit == 0) clean(features.out.trim().lines().joinToString(", ")) else null
+        step(if (checkExistingRoot) "Checking existing root • approval may be pending" else "Checking shell privileges", 4)
+        val uid = clean(optional("Shell identity", "id", "-u"))
+        val root = when {
+            uid == "0" -> RootState.SHELL
+            uid?.toIntOrNull() == null -> RootState.UNKNOWN
+            else -> {
+                val su = shell("command", "-v", "su")
+                when {
+                    su.exit == 1 && su.out.isBlank() && su.err.isBlank() -> RootState.UNAVAILABLE
+                    su.exit != 0 || su.out.isBlank() -> RootState.UNKNOWN
+                    !checkExistingRoot -> RootState.UNCHECKED
+                    user == null -> {
+                        warnings += "Current user could not be confirmed for the root check."
+                        RootState.UNKNOWN
+                    }
+                    else -> try {
+                        validate(target)
+                        if (currentUser() != user) throw SessionLost()
+                        classifyRoot(command(target, listOf("shell", "su", "-c", "id"), 15_000))
+                    } catch (_: CommandTimeout) {
+                        warnings += "Root check timed out. Approval could not be confirmed."
+                        RootState.UNKNOWN
+                    }
+                }
+            }
+        }
+        step("Revalidating connection and user", 5)
+        validate(target)
+        if (currentUser() != user) throw SessionLost()
+        step("Inspection complete", total)
+        return Inspection(target, fields.toMap(), root, count, warnings.distinct())
+    }
+}
+
+internal fun classifyRoot(reply: Reply): RootState = when {
+    reply.exit == 0 && Regex("""^uid=0(?:\D|$)""").containsMatchIn(reply.out.trim()) -> RootState.AVAILABLE
+    reply.exit == 0 && Regex("""^uid=[1-9]\d*(?:\D|$)""").containsMatchIn(reply.out.trim()) -> RootState.UNAVAILABLE
+    reply.exit != 0 && listOf("denied", "not allowed").any { (reply.err + reply.out).contains(it, true) } -> RootState.DENIED
+    else -> RootState.UNKNOWN
+}
+
+private val packageRow = Regex("""package:[\w.]+""")
+
+internal fun parsePackageCount(reply: Reply): Int? {
+    if (reply.exit != 0) return null
+    var count = 0
+    for (line in reply.out.lineSequence().filter(String::isNotBlank)) {
+        if (!packageRow.matches(line.trim())) return null
+        count++
+    }
+    return count
+}
+
+internal fun batteryPercent(text: String): String? {
+    fun number(field: String) = Regex("""(?m)^\s*$field:\s*(\d+)\s*$""").find(text)?.groupValues?.get(1)?.toLongOrNull()
+    val level = number("level") ?: return null
+    val scale = number("scale") ?: return null
+    if (scale !in 1..Int.MAX_VALUE.toLong() || level !in 0..scale) return null
+    return "${level * 100 / scale}%"
+}

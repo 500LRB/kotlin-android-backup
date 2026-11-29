@@ -1,0 +1,112 @@
+package local.androidbackup.desktop
+
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import local.androidbackup.adb.*
+import local.androidbackup.core.*
+import local.androidbackup.device.*
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.nio.file.Path
+
+class WorkspaceTest {
+    @get:Rule val files = TemporaryFolder()
+    private val first = Device("A", 3, null, DeviceMode.AUTHORIZED, Connection.USB)
+    private val second = Device("B", 7, null, DeviceMode.AUTHORIZED, Connection.NETWORK)
+    private class Bridge(var inventory: Inventory) : DeviceBridge {
+        val started = CompletableDeferred<DeviceSession>()
+        val stopped = CompletableDeferred<Unit>()
+        var suspendInspection = true
+        override suspend fun devices() = inventory
+        override suspend fun inspect(target: DeviceSession, checkExistingRoot: Boolean, progress: (ProbeProgress) -> Unit): Inspection {
+            progress(ProbeProgress("Testing", 0, 1))
+            started.complete(target)
+            if (suspendInspection) try { awaitCancellation() } finally { stopped.complete(Unit) }
+            return Inspection(target, emptyMap(), RootState.UNKNOWN, null, emptyList())
+        }
+        override suspend fun connect(endpoint: String) = error("unexpected connection")
+        override suspend fun pair(endpoint: String, code: String) = error("unexpected pairing")
+        override suspend fun discoverWireless() = emptyList<String>()
+    }
+
+    private fun scenario(test: suspend (Workspace, Bridge) -> Unit) = runBlocking {
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val bridge = Bridge(Inventory(listOf(first, second)))
+        try {
+            val model = Workspace(scope, Preferences(), null, { Installation(Path.of("adb"), "1.0.41", null) },
+                { bridge }, {}, 60_000)
+            withTimeout(5000) {
+                model.state.first { it.inventory != null }
+                test(model, bridge)
+            }
+        } finally { scope.cancel() }
+    }
+
+    @Test fun reconnectNeverRetargetsAndCancelsInFlightInspection() = scenario { model, bridge ->
+        model.dispatch(Action.Start)
+        model.dispatch(Action.Next)
+        model.dispatch(Action.Choose(second))
+        model.dispatch(Action.RootConsent(true))
+        model.dispatch(Action.Next)
+        assertEquals(DeviceSession("B", 7), bridge.started.await())
+        model.dispatch(Action.Navigate(Page.OVERVIEW))
+        assertNotNull(model.state.value.progress)
+        assertFalse(model.state.value.consent)
+        bridge.inventory = Inventory(listOf(first, second.copy(transportId = 21)))
+        model.dispatch(Action.Refresh)
+        model.state.first { it.selected == null && it.notice != null }
+        bridge.stopped.await()
+        assertNull(model.state.value.info)
+        assertEquals(Stage.DEVICE, model.state.value.stage)
+        assertEquals(Page.OVERVIEW, model.state.value.page)
+    }
+
+    @Test fun wizardKeepsSelectionOnBackAndInvalidatesInspectionWhenTargetChanges() = scenario { model, bridge ->
+        bridge.suspendInspection = false
+        model.dispatch(Action.Choose(first))
+        model.dispatch(Action.Back)
+        assertEquals(first.serial, model.state.value.selected?.serial)
+        model.dispatch(Action.Next)
+        model.dispatch(Action.Next)
+        model.state.first { it.info != null }
+        model.dispatch(Action.Back)
+        model.dispatch(Action.Choose(second))
+        assertNull(model.state.value.info)
+        model.dispatch(Action.Cancel)
+        assertNull(model.state.value.selected)
+        assertNull(model.state.value.stage)
+    }
+
+    @Test fun anInvalidCustomExecutableClearsPreviousState() = runBlocking {
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val bridge = Bridge(Inventory(listOf(first)))
+        try {
+            val model = Workspace(scope, Preferences(), null, {
+                if (it.isNotEmpty()) throw AdbFailure("Invalid path")
+                Installation(Path.of("adb"), "1.0.41", null)
+            }, { bridge }, {})
+            withTimeout(5000) {
+                model.state.first { it.inventory != null }
+                model.dispatch(Action.Choose(first))
+                model.dispatch(Action.Configure("missing"))
+                val s = model.state.first { it.discoveryError != null }
+                assertNull(s.selected)
+                assertNull(s.installation)
+                assertNull(s.inventory)
+            }
+        } finally { scope.cancel() }
+    }
+
+    @Test fun preferencesRoundTripAcrossInstancesAndReplacePreviousValues() {
+        val path = files.root.toPath().resolve("app/settings.properties")
+        val file = PreferenceFile(path)
+        assertEquals(Preferences(), file.load())
+        val prefs = Preferences(Theme.Dark, "custom path/设备/adb", false)
+        file.save(prefs)
+        assertEquals(prefs, PreferenceFile(path).load())
+        file.save(Preferences())
+        assertEquals(Preferences(), PreferenceFile(path).load())
+    }
+}

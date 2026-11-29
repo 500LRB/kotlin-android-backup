@@ -1,0 +1,222 @@
+package local.androidbackup.desktop
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import local.androidbackup.core.*
+
+@Composable
+internal fun Settings(s: ScreenState, send: (Action) -> Unit, browse: () -> String?) {
+    var path by remember(s.prefs.adbPath) { mutableStateOf(s.prefs.adbPath) }
+    val uriHandler = LocalUriHandler.current
+    var showUrl by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Panel {
+            Heading("ADB executable")
+            Detail(s.discoveryError ?: s.installation?.let { "Validated ${it.version}  •  ${it.path}" } ?: "Searching for ADB…")
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(path, { path = it }, Modifier.weight(1f), singleLine = true, label = { Text("Custom executable path") },
+                    placeholder = { Text("Automatic discovery") })
+                OutlinedButton({ browse()?.let { path = it } }) { Text("Browse…") }
+            }
+            Detail("Leave the path empty to search PATH, Android SDK folders and app-managed Platform Tools.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button({ send(Action.Configure(path)) }, enabled = !s.searching) { Text("Validate ADB") }
+                TextButton({ try { uriHandler.openUri(Product.toolsPage) } catch (_: Exception) { showUrl = true } }) {
+                    Text("Official Platform Tools")
+                }
+            }
+            if (showUrl) SelectionContainer { Detail(Product.toolsPage) }
+        }
+        Panel {
+            Heading("Appearance")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Theme.entries.forEach { theme ->
+                    FilterChip(s.prefs.theme == theme, { send(Action.SetTheme(theme)) }, { Text(theme.name) })
+                }
+            }
+        }
+        Panel {
+            Heading("Provider preferences")
+            Toggle("Attempt without root by default", s.prefs.attemptWithoutRoot) { send(Action.DefaultFallback(it)) }
+            Detail("Applies when a device is selected. Each feature can use only its implemented providers.")
+        }
+    }
+}
+
+@Composable
+internal fun DeviceList(s: ScreenState, send: (Action) -> Unit) {
+    val inventory = s.inventory
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton({ send(Action.Refresh) }, enabled = !s.readingDevices && !s.searching) { Text("Refresh") }
+            TextButton({ send(Action.Navigate(Page.WIRELESS)) }) { Text("Connect wirelessly") }
+            if (s.readingDevices) Detail("Refreshing…")
+        }
+        if (s.selected != null && s.stage == Stage.DEVICE) {
+            Panel {
+                Heading("Inspect selected device")
+                Toggle("Check existing root with the device’s root manager", s.consent) { send(Action.RootConsent(it)) }
+                Detail("Optional read-only identity check. The device may display an approval prompt.")
+            }
+        }
+        if (inventory != null && inventory.malformedRows > 0) Notice("${inventory.malformedRows} unrecognized ADB row(s).")
+        when {
+            s.discoveryError != null -> Notice(s.discoveryError)
+            s.listError != null -> Notice(s.listError)
+            inventory == null -> Detail("Waiting for ADB device inventory…")
+            inventory.devices.isEmpty() && inventory.malformedRows > 0 -> Detail("Could not identify any device in the response.")
+            inventory.devices.isEmpty() -> Panel {
+                Heading("No connected devices")
+                Detail("Connect a device with USB debugging enabled and approve its debugging dialog. On Windows, check the OEM USB driver.")
+            }
+            else -> {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(inventory.devices) { device ->
+                        val target = inventory.target(device)
+                        val selected = target != null && s.selected == target
+                        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                            Row(Modifier.selectable(selected, enabled = target != null, role = Role.RadioButton) { send(Action.Choose(device)) }
+                                .padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Heading(device.model ?: device.serial)
+                                    Detail("${device.serial}  •  ${device.connection.label}")
+                                    Detail(if (device.mode == DeviceMode.AUTHORIZED && target == null)
+                                        "A unique ADB transport ID is required. Reconnect and refresh." else device.mode.guidance)
+                                }
+                                Text(device.mode.label, style = MaterialTheme.typography.labelMedium)
+                                RadioButton(selected, onClick = null, enabled = target != null, modifier = Modifier.padding(start = 10.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Wireless(s: ScreenState, send: (Action) -> Unit) {
+    var pairAddress by remember { mutableStateOf("") }
+    var connectAddress by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    val enabled = s.installation != null && !s.wirelessBusy
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Detail("On Android 11 or later, open Wireless debugging in Developer options on a trusted network.")
+        if (s.installation == null) Notice("Validate ADB in Settings to use wireless debugging.")
+        if (s.wirelessBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        s.wirelessMessage?.let { Notice(it) }
+        Panel {
+            Heading("Pair a device")
+            Detail("Choose “Pair device with pairing code” on the device. Use the address and code from that dialog.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(pairAddress, { pairAddress = it }, Modifier.weight(1f), label = { Text("IP and pairing port") }, singleLine = true)
+                OutlinedTextField(code, { if (it.length <= 6 && it.all { c -> c in '0'..'9' }) code = it }, Modifier.width(130.dp),
+                    label = { Text("Pairing code") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                Button({ send(Action.Pair(pairAddress, code)); code = "" }, enabled = enabled && code.length == 6 && pairAddress.isNotBlank()) { Text("Pair") }
+            }
+        }
+        Panel {
+            Heading("Connect a paired device")
+            Detail("Use the IP and connection port on the main Wireless debugging screen.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(connectAddress, { connectAddress = it }, Modifier.weight(1f), label = { Text("IP and connection port") }, singleLine = true)
+                Button({ send(Action.Connect(connectAddress)) }, enabled = enabled && connectAddress.isNotBlank()) { Text("Connect") }
+            }
+        }
+        Panel {
+            Heading("Advertised services")
+            OutlinedButton({ send(Action.Mdns) }, enabled = enabled) { Text("Discover with mDNS") }
+            s.services.forEach { SelectionContainer { Detail(it) } }
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+@Composable
+internal fun Information(s: ScreenState, send: (Action) -> Unit) {
+    val report = s.info
+    val clipboard = LocalClipboardManager.current
+    if (report == null) {
+        Panel {
+            Heading(s.progress?.phase ?: "Inspection required")
+            Detail(s.selected?.serial ?: "Choose an authorized device to begin.")
+            if (s.progress == null) TextButton({ send(Action.Navigate(Page.DEVICES)) }) { Text("Connected devices") }
+        }
+        return
+    }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Panel {
+                Heading(report.fields["Model"] ?: "Selected Android device")
+                Detail("${report.target.serial}  •  Authorized")
+                Detail("Root  •  ${report.root.label}")
+                Detail("Companion  •  Not evaluated")
+                Detail("Packages in current user  •  ${report.packageCount ?: "Unknown"}")
+                TextButton({ clipboard.setText(AnnotatedString(report.report())) }) { Text("Copy report without connection ID") }
+            }
+        }
+        item {
+            Panel {
+                Heading("Device details")
+                report.fields.forEach { (key, value) ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(key, Modifier.width(150.dp), style = MaterialTheme.typography.bodyMedium)
+                        SelectionContainer { Detail(value ?: "Unknown") }
+                    }
+                }
+                report.warnings.forEach { Detail(it) }
+            }
+        }
+        item { Heading("Provider capabilities") }
+        items(report.capabilities(s.nonRoot)) { feature ->
+            Panel {
+                Heading(feature.name)
+                if (feature.name == "Private app data") Toggle("Attempt without root", s.nonRoot) { send(Action.FeatureFallback(it)) }
+                CapabilityLine("Backup", feature.backup)
+                CapabilityLine("Restore", feature.restore)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CapabilityLine(direction: String, capability: Capability) {
+    val color = when (capability.method) {
+        Access.ADB -> Color(0xff299664)
+        Access.COMPANION -> Color(0xffc08612)
+        Access.ROOT -> Color(0xffc64a4a)
+        Access.UNKNOWN -> Color.Gray
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Canvas(Modifier.size(9.dp)) { drawCircle(color) }
+        Text("$direction  •  ${capability.method.label}  •  ${capability.availability.label}", style = MaterialTheme.typography.labelLarge)
+    }
+    Detail(capability.reason)
+}
+
+@Composable
+internal fun Toggle(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = change).padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked, null)
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+    }
+}

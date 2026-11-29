@@ -1,0 +1,122 @@
+package local.androidbackup.device
+
+import kotlinx.coroutines.runBlocking
+import local.androidbackup.adb.*
+import local.androidbackup.core.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.nio.file.Path
+
+class InspectionTest {
+    private val target = DeviceSession("SECOND", 17)
+    private class Phone : CommandRunner {
+        val commands = mutableListOf<List<String>>()
+        var uid = "2000"
+        var serial = "SECOND"
+        var user = "10"
+        var switchUser = false
+        var rootReply = Reply(1, "", "Permission denied")
+        var suLookup = Reply(0, "/system/bin/su", "")
+        var rootTimesOut = false
+        var inventory = "FIRST device transport_id:1\nSECOND device transport_id:17"
+        override suspend fun execute(request: Command): Reply {
+            val args = request.args
+            commands.add(args)
+            fun ok(value: String) = Reply(0, value, "")
+            if (args == listOf("devices", "-l")) return ok("List of devices attached\n$inventory")
+            assertEquals(listOf("-t", "17"), args.take(2))
+            return when (args.drop(2).joinToString(" ")) {
+                "get-serialno" -> ok(serial)
+                "features" -> ok("shell_v2\nstat_v2")
+                "shell getprop ro.product.model" -> ok("Test phone")
+                "shell am get-current-user" -> ok(user).also { if (switchUser) user = "11" }
+                "shell pm list users" -> ok("Users:\n UserInfo{10:Work:30}")
+                "shell pm list packages --user 10" -> ok("package:local.app\npackage:local.two")
+                "shell dumpsys battery" -> ok("level: 32\n scale: 64")
+                "shell cat /proc/meminfo" -> ok("MemTotal: 12345 kB")
+                "shell df -k /data" -> ok("/dev/block/dm-test 9000 1000 8000 11% /data")
+                "shell id -u" -> ok(uid)
+                "shell command -v su" -> suLookup
+                "shell su -c id" -> if (rootTimesOut) throw CommandTimeout() else rootReply
+                else -> Reply(1, "", "unavailable")
+            }
+        }
+        fun bridge() = AndroidBridge(Installation(Path.of("adb"), "1.0.41", null), this)
+    }
+
+    @Test fun nonRootInspectionIsAlwaysBoundAndDoesNotPrompt() = runBlocking {
+        val phone = Phone()
+        val progress = mutableListOf<ProbeProgress>()
+        val info = phone.bridge().inspect(target, false, progress::add)
+        assertEquals(RootState.UNCHECKED, info.root)
+        assertFalse(phone.commands.any { "-c" in it })
+        assertEquals("50%", info.fields["Battery"])
+        assertEquals("8000 KiB", info.fields["Available data storage"])
+        assertEquals("12345 KiB", info.fields["RAM"])
+        assertEquals("10", info.fields["Visible user IDs"])
+        assertNull(info.fields["Android"])
+        assertEquals(2, info.packageCount)
+        assertTrue(info.warnings.isNotEmpty())
+        assertFalse(info.report().contains(target.serial))
+        assertEquals((0..6).toList(), progress.map { it.completed })
+        for (pref in listOf(true, false)) {
+            val features = info.capabilities(pref)
+            assertFalse(features.any { it.restore.availability == Availability.AVAILABLE })
+            assertEquals(Access.ROOT, features.single { it.name == "Private app data" }.backup.method)
+            assertFalse(features.any { it.backup.method == Access.ROOT && it.backup.availability == Availability.AVAILABLE })
+        }
+    }
+
+    @Test fun consentScopesRootProbeAndDenialIsNeverRetried() = runBlocking {
+        val phone = Phone()
+        val result = phone.bridge().inspect(target, true) {}
+        assertEquals(RootState.DENIED, result.root)
+        assertEquals(1, phone.commands.count { "-c" in it })
+        assertEquals(RootState.AVAILABLE, classifyRoot(Reply(0, "uid=0(root) gid=0(root)", "")))
+        assertEquals(RootState.UNAVAILABLE, classifyRoot(Reply(0, "uid=1000", "")))
+        phone.uid = "0"
+        assertEquals(RootState.SHELL, phone.bridge().inspect(target, false) {}.root)
+    }
+
+    @Test fun refusesStaleIdentityAndChangedProfile() {
+        val phone = Phone()
+        phone.serial = "FIRST"
+        assertThrows(SessionLost::class.java) { runBlocking { phone.bridge().inspect(target, true) {} } }
+        assertFalse(phone.commands.any { "shell" in it })
+        phone.serial = target.serial
+        phone.switchUser = true
+        assertThrows(SessionLost::class.java) { runBlocking { phone.bridge().inspect(target, false) {} } }
+        phone.inventory = "FIRST device transport_id:1\nSECOND unauthorized transport_id:17"
+        phone.commands.clear()
+        assertThrows(SessionLost::class.java) { runBlocking { phone.bridge().inspect(target, true) {} } }
+        assertEquals(listOf(listOf("devices", "-l")), phone.commands)
+    }
+
+    @Test fun invalidBatteryOutputDoesNotProducePercentage() {
+        for (value in listOf("level: 10", "level: 300\nscale: 100", "level: 0\nscale: 0"))
+            assertNull(batteryPercent(value))
+    }
+
+    @Test fun handlesMissingRootAndTimedOutApproval() = runBlocking {
+        val phone = Phone()
+        phone.suLookup = Reply(1, "", "")
+        assertEquals(RootState.UNAVAILABLE, phone.bridge().inspect(target, true) {}.root)
+        assertFalse(phone.commands.any { "-c" in it })
+        phone.suLookup = Reply(0, "/system/bin/su", "")
+        phone.rootTimesOut = true
+        val info = phone.bridge().inspect(target, true) {}
+        assertEquals(RootState.UNKNOWN, info.root)
+        assertTrue(info.warnings.any { it.contains("timed out") })
+    }
+
+    @Test fun unknownProfileSuppressesScopedProbesAndMalformedInventoryStaysUnknown() = runBlocking {
+        val phone = Phone()
+        phone.user = "unavailable"
+        val info = phone.bridge().inspect(target, true) {}
+        assertNull(info.packageCount)
+        assertEquals(RootState.UNKNOWN, info.root)
+        assertFalse(phone.commands.any { "--user" in it || "-c" in it })
+        assertNull(parsePackageCount(Reply(0, "package:example.valid\nunexpected row", "")))
+        assertEquals(0, parsePackageCount(Reply(0, "", "")))
+    }
+}
