@@ -1,0 +1,50 @@
+# Implementation status
+
+**2026-11-29 · Milestone 1 in progress**
+
+The first working path runs from ADB discovery through selecting an authorized device, inspecting it and copying its metadata. The repository began with the specification and engineering guide. Two Gradle modules now separate the desktop UI from the ADB and device logic.
+
+## Delivered
+
+| Area | Behavior |
+| --- | --- |
+| Build | Gradle 8.14.3 wrapper with distribution checksum, pinned catalog, Kotlin/JVM 21 and Compose Material 3. Both modules compile and have JVM tests. |
+| Desktop | Overview, settings, device list, wireless debugging and device information. System/light/dark themes, persistent preferences and a three-step bottom status bar. Navigation preserves active inspection. |
+| ADB setup | Automatic search, explicit custom executable, version validation, diagnostics and a link to Google’s official tools. |
+| Selection | Periodic and manual refresh, authorization guidance, mode recognition and rejection of ambiguous targets. Observed connection loss clears the report and requires reselection. |
+| Wireless | Manual modern pairing through stdin, connection using the separate port and on-demand mDNS service listing. |
+| Inspection | Cancellable, transport-bound checks for Android and build properties, profile IDs, package count, RAM, storage, battery, ADB features and existing root. Unknown fields remain visible. The copyable report omits the connection ID. |
+| Access reporting | Separate backup and restore capability results, method labels, denial and unknown states. Root-manager consent applies to one inspection. Unsupported non-root fallbacks give an explicit reason. |
+
+## Verification
+
+| Check | Observed result |
+| --- | --- |
+| `./gradlew tasks --all` | Discovered desktop build, run, test and distribution tasks. |
+| `./gradlew --offline build test --rerun-tasks` | Passed on Debian 13 x86-64 with the warmed dependency cache. 19 foundation tests and 4 desktop tests, zero failures and zero skipped. |
+| Process integration tests | Real child JVMs exercised argument boundaries, exit status, simultaneous stdout/stderr, output limits, timeout and cancellation. |
+| ADB and controller fixtures | Covered discovery, incompatible executables, connection modes, ambiguous transports, target changes, current-user changes, root consent/denial/timeout, fallback reasons, wireless output parsing and preference persistence. |
+| `adb version` and `adb devices -l` | Real Platform Tools 37.0.3 reported ADB 1.0.41. The server started with a writable key directory and returned an empty roster. |
+| Graphical smoke test | Launched the real desktop app under X11, validated ADB, navigated setup, switched to dark theme and checked the empty roster and wireless screens. A native rendering crash with the host’s default webfont was encountered during development. The exercised screens passed after bundling Roboto and removing two glyphs that forced system font fallback. |
+| Packaged app with a synthetic ADB executable | Displayed an unauthorized device beside an authorized device. Selected the authorized target, inspected it, read back the copied report without its connection ID, then removed the target from the fixture. The UI cleared the selection and returned to device selection with inspection disabled. |
+| `:desktop-app:createDistributable` and `:desktop-app:packageDistributionForCurrentOS` | Built and launched the Linux application image. Built the amd64 DEB using Debian’s fakeroot tools staged in a temporary directory and checked its control metadata with `dpkg-deb --info`. System installation and upgrade were untested. |
+
+The screenshot shows the packaged Linux app inspecting synthetic data during the graphical test.
+
+![Device inspection of the synthetic test device](images/fixture-inspection.png)
+
+## Partial, planned and untested
+
+- **Hardware validation** awaits an explicitly designated test phone or emulator. USB authorization, multi-device isolation, Android 11+ pairing, root-manager dialogs, profile handling and OEM response differences have fixture coverage only.
+- **ADB setup** supports manual installation. In-app download, checksum verification and extraction are pending.
+- **Wireless** still needs legacy consent-based USB-assisted TCP/IP setup and saved connection endpoints.
+- **Capabilities** cover the read-only report and explicit reasons for unavailable providers. Companion presence, private app data, APK transfers and actual backup or restore execution are pending.
+- **Desktop polish** still includes reduced-motion preferences, broader keyboard/accessibility checks, unusual font fallback coverage and detailed diagnostic export.
+- **Platform coverage** includes a configured Linux/Windows CI matrix. Windows execution, MSI packaging, other Linux distributions and physical-device compatibility remain unverified.
+- **Milestones 2–6** remain planned. Durable backup journals, SQLite indexing, serialized manifests, restore workflows, archive storage and the Android companion will be introduced with their corresponding providers.
+
+## Next steps
+
+1. Exercise Milestone 1 on designated USB and Android 11+ wireless devices. Capture sanitized fixtures for authorization changes, reconnects and existing root-manager responses.
+2. Finish managed Platform Tools installation, remaining connection paths and host validation.
+3. Begin Milestone 2 with selected-profile package inventory, base/split discovery and a verified directory backup of a selected APK set. Define and test the first manifest alongside that writer.

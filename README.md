@@ -1,0 +1,35 @@
+# Android Backup
+
+A local Kotlin desktop application for inspecting authorized Android devices. This first Milestone 1 implementation covers ADB setup, device selection, wireless pairing and read-only inspection. The project name is provisional. Backup and restore are scheduled for Milestones 2 and 3. [Implementation status](docs/IMPLEMENTATION_STATUS.md)
+
+## Build and run
+
+Install a 64-bit JDK 21 and set `JAVA_HOME`. The wrapper downloads Gradle 8.14.3 on first use and checks the distribution’s SHA-256. Initial dependency resolution requires network access. The desktop build and tests work independently of the Android SDK and connected devices. A graphical desktop is required to open the application.
+
+| Task | Linux | Windows PowerShell |
+| --- | --- | --- |
+| Build and test | `./gradlew build test` | `.\gradlew.bat build test` |
+| Launch | `./gradlew :desktop-app:run` | `.\gradlew.bat :desktop-app:run` |
+| Build an app directory with a bundled runtime | `./gradlew :desktop-app:createDistributable` | `.\gradlew.bat :desktop-app:createDistributable` |
+| Build a native installer on the matching host | `./gradlew :desktop-app:packageDeb` | `.\gradlew.bat :desktop-app:packageMsi` |
+
+The app directory and installers are written under `desktop-app/build/compose/binaries/main/`. Debian packaging needs `dpkg-deb` and `fakeroot`. MSI packaging needs a WiX installation compatible with JDK 21 jpackage. Actual host coverage is recorded in the [compatibility matrix](docs/COMPATIBILITY.md).
+
+## Inspect a device
+
+1. Open **Set up a device**. Settings validates an ADB executable from PATH, Android SDK locations or the app-managed folder. Use **Browse** and **Validate ADB** to select an official executable manually. Clear the path and validate to return to automatic discovery. If tools are missing, the **Official Platform Tools** link opens the Android developers’ download page.
+2. Connect the device by USB and approve the OS debugging dialog. Alternatively, use **Wireless debugging** on Android 11 or later. Pair using the IP, pairing port and six-digit code from the device. Then connect using its separate connection port. Advertised endpoints can be listed with **Discover with mDNS**.
+3. In **Connected devices**, choose an authorized row. Checking existing root with a root manager is optional and may prompt on the device. Choose **Inspect** to read system properties, current user, visible profile IDs, package count, storage, battery and shell privileges. The bottom bar shows the current phase and supports cancellation.
+4. **Device information** shows the result, field-level unknowns, capability explanations and a copyable report that omits the connection ID. If the target disconnects or its transport changes, select it again.
+
+The app remembers theme, custom ADB path and the default **Attempt without root** preference. Pairing codes and device reports remain transient. The official Platform Tools installation retains its own authorization records.
+
+## Project guide
+
+- [Architecture and dependency boundaries](docs/ARCHITECTURE.md)
+- [Implementation status and test evidence](docs/IMPLEMENTATION_STATUS.md)
+- [Platform and device coverage](docs/COMPATIBILITY.md)
+- [Security and privacy](docs/SECURITY.md)
+- [Backup format status](docs/BACKUP_FORMAT.md)
+
+Original source uses the Apache License 2.0. The desktop includes the regular, medium and bold Roboto TrueType faces, copyright Google Inc., under Apache License 2.0. Android Platform Tools are distributed separately by Google. [License](LICENSE) · [Roboto source](https://github.com/googlefonts/roboto-2) · [Bundled font license](desktop-app/src/main/resources/fonts/LICENSE.txt)

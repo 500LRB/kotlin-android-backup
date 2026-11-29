@@ -1,0 +1,23 @@
+# Compatibility
+
+| Environment | Evidence |
+| --- | --- |
+| Debian 13 x86-64, Temurin 21.0.13, X11 | Wrapper build, JVM test suite, Compose window and Linux app image exercised in the development workspace. The virtual display uses Skiko’s software renderer after OpenGL fallback. |
+| Android Platform Tools 37.0.3 for Linux | Validated ADB 1.0.41 and the revision. The real server started and returned an empty device list. |
+| Windows 10/11 x86-64 | Targeted. Windows wrapper, native path conventions, MSI task and CI job are configured. A Windows runner has yet to execute this change. |
+| Other desktop distributions and CPU architectures | No test results in this session. |
+| Android API 23 through current | Product target. Device behavior in this session was exercised with synthetic fixtures. No physical phone or emulator was attached. |
+
+## Feature coverage
+
+| Operation | Current scope |
+| --- | --- |
+| USB and device status | Reads ADB’s roster. Unknown transport stays unknown. Host USB permissions, OEM drivers and OS approval may be required. |
+| Wireless debugging | Android 11+ manual pairing and separate connection ports. On-demand mDNS uses services exposed by the installed ADB. Numeric IP endpoints only. Legacy USB-assisted TCP/IP and saved endpoints are pending. |
+| Read-only metadata | Queries selected transport and current user. Unavailable OEM fields display as unknown. Exposes package count, visible user IDs and accessible filesystem statistics. |
+| Existing root | Shell UID, optional bounded approval probe, denial, unavailable and unknown states. Hardware behavior and root-manager variations await testing. |
+| Device report | Standard ADB observations can be copied to the clipboard. Restoring a report is unavailable. |
+| APKs, private app data and contacts | Separate backup and restore availability are shown. All three transfer providers are pending. Changing the non-root preference cannot enable an absent provider. |
+| Companion | Planned. Installation and presence checks are unavailable in this build. |
+
+The first hardware validation should cover authorized and unauthorized USB devices together, disconnect/reconnect during inspection, and pairing followed by connection on an Android 11+ device.
