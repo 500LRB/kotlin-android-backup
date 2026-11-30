@@ -199,6 +199,12 @@ internal fun Information(s: ScreenState, send: (Action) -> Unit) {
 
 @Composable
 private fun CapabilityLine(direction: String, capability: Capability) {
+    CapabilityBadge(capability, direction)
+    Detail(capability.reason)
+}
+
+@Composable
+internal fun CapabilityBadge(capability: Capability, direction: String? = null) {
     val color = when (capability.method) {
         Access.ADB -> Color(0xff299664)
         Access.COMPANION -> Color(0xffc08612)
@@ -207,9 +213,13 @@ private fun CapabilityLine(direction: String, capability: Capability) {
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Canvas(Modifier.size(9.dp)) { drawCircle(color) }
-        Text("$direction  •  ${capability.method.label}  •  ${capability.availability.label}", style = MaterialTheme.typography.labelLarge)
+        Text(listOfNotNull(direction, capability.method.label).joinToString("  •  "),
+            style = MaterialTheme.typography.labelMedium)
+        if (capability.availability != Availability.AVAILABLE && capability.method != Access.UNKNOWN) {
+            Canvas(Modifier.size(6.dp)) { drawCircle(Color.Gray) }
+        }
+        Text(capability.availability.label, style = MaterialTheme.typography.labelMedium)
     }
-    Detail(capability.reason)
 }
 
 @Composable

@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import local.androidbackup.backup.*
 import local.androidbackup.core.Inspection
 
-private fun selectionRoots(items: Set<Choice>): List<Choice> {
+internal fun selectionRoots(items: Collection<Choice>): List<Choice> {
     val roots = items.filter { it.directory }.map { it.id }.toSet()
     return items.filter { item ->
         generateSequence(item.id.substringBeforeLast('/', "")) { it.substringBeforeLast('/', "") }
@@ -22,6 +22,8 @@ private fun selectionRoots(items: Set<Choice>): List<Choice> {
 }
 
 internal class BackupWorkflow(val source: BackupSource, private val info: Inspection) {
+    val previews = ApkPreviews(source)
+
     suspend fun review(items: Set<Choice>) =
         withContext(Dispatchers.IO) {
             BackupPlan(
@@ -50,21 +52,13 @@ internal fun BackupContent(
     pickDirectory: () -> Path?,
 ) {
     val scope = rememberCoroutineScope()
-    var category by remember { mutableStateOf("User apps") }
-    var rows by remember { mutableStateOf(emptyList<Choice>()) }
-    var selected by remember { mutableStateOf(emptySet<Choice>()) }
-    var query by remember { mutableStateOf("") }
-    var descending by remember { mutableStateOf(false) }
-    var sort by remember { mutableStateOf("Name") }
-    var selectedOnly by remember { mutableStateOf(false) }
-    val details = remember { mutableStateMapOf<Choice, ItemInfo>() }
+    val selection = remember(flow) { BackupSelection() }
     var destination by remember { mutableStateOf<Path?>(null) }
     var review by remember { mutableStateOf<BackupPlan?>(null) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var result by remember { mutableStateOf<BackupResult?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
-    val selectedRoots = remember(selected) { selectionRoots(selected) }
     val events = remember { MutableStateFlow<TransferStatus?>(null) }
     val progress by events.collectAsState()
     fun runTask(block: suspend () -> Unit) {
@@ -86,12 +80,7 @@ internal fun BackupContent(
                 }
             }
     }
-    LaunchedEffect(category) {
-        rows = emptyList()
-        runTask { rows = flow.source.inventory(category) }
-    }
     var executing by remember { mutableStateOf(false) }
-    var badges by remember { mutableStateOf(emptyMap<String, AppBadge>()) }
     layout(
         {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -109,111 +98,9 @@ internal fun BackupContent(
                     Text(result!!.directory.toString())
                     result!!.warnings.take(5).forEach { Detail(it) }
                 } else if (review == null) {
-                    var menu by remember { mutableStateOf(false) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box {
-                            OutlinedButton({ menu = true }, enabled = !busy) { Text(category) }
-                            DropdownMenu(menu, { menu = false }) {
-                                (listOf("User apps", "System apps") + flow.source.folders).forEach {
-                                    DropdownMenuItem(
-                                        { Text(it) },
-                                        {
-                                            menu = false
-                                            category = it
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        var sorting by remember { mutableStateOf(false) }
-                        Box {
-                            OutlinedButton({ sorting = true }) { Text("Sort by $sort") }
-                            DropdownMenu(sorting, { sorting = false }) {
-                                listOf("Name", "Size", "Version").forEach { field ->
-                                    DropdownMenuItem(
-                                        { Text(field) },
-                                        {
-                                            sort = field
-                                            sorting = false
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        TextButton({ descending = !descending }) {
-                            Text(if (descending) "Descending" else "Ascending")
-                        }
-                        OutlinedButton(
-                            { runTask { rows = flow.source.inventory(category) } },
-                            enabled = !busy,
-                        ) {
-                            Text("Refresh")
-                        }
+                    selection.Content(flow, busy, Modifier.weight(1f)) { items ->
+                        runTask { for (item in items) selection.describe(flow, item) }
                     }
-                    OutlinedTextField(
-                        query,
-                        { query = it },
-                        label = { Text("Search packages or files") },
-                        singleLine = true,
-                    )
-                    val matches =
-                        rows.filter {
-                            it.id.contains(query, true) && (!selectedOnly || it in selected)
-                        }
-                    fun metric(c: Choice) =
-                        if (sort == "Size") details[c]?.size
-                        else details[c]?.version?.toLongOrNull()
-                    val ordered =
-                        if (sort == "Name") matches.sortedBy { it.id }
-                        else matches.filter { metric(it) != null }.sortedBy(::metric)
-                    val visible =
-                        (if (descending) ordered.asReversed() else ordered) +
-                            (if (sort == "Name") emptyList()
-                            else matches.filter { metric(it) == null })
-                    Row {
-                        TextButton({ selected = selected + visible }, enabled = !busy) {
-                            Text("Select visible")
-                        }
-                        TextButton({ selected = emptySet() }, enabled = !busy) {
-                            Text("Clear selection")
-                        }
-                        TextButton({ selectedOnly = !selectedOnly }) {
-                            Text(if (selectedOnly) "Show all" else "Selected only")
-                        }
-                        TextButton(
-                            {
-                                runTask {
-                                    for (item in matches) details[item] = flow.source.describe(item)
-                                }
-                            },
-                            enabled = !busy,
-                        ) {
-                            Text("Load sizes and versions")
-                        }
-                    }
-                    LazyColumn(Modifier.weight(1f)) {
-                        items(visible) { item ->
-                            Toggle(
-                                if (item.directory) "Folder • ${item.id}" else item.id,
-                                item in selected,
-                            ) {
-                                if (!busy) selected = if (it) selected + item else selected - item
-                            }
-                            details[item]?.let {
-                                Detail(
-                                    listOfNotNull(
-                                            it.versionName,
-                                            "${it.files.size} files",
-                                            "${it.size} bytes",
-                                        )
-                                        .joinToString("  •  ")
-                                )
-                            }
-                        }
-                    }
-                    Detail(
-                        "${selectedRoots.sumOf { details[it]?.size ?: 0L }} known bytes  •  ${selectedRoots.count { it !in details }} items of unknown size"
-                    )
                     OutlinedButton({ pickDirectory()?.let { destination = it } }, enabled = !busy) {
                         Text(destination?.toString() ?: "Choose destination directory")
                     }
@@ -224,7 +111,21 @@ internal fun BackupContent(
                         "Unencrypted directory • APKs include package-manager splits. Shared folders exclude hidden entries, cache folders and links. Private app data is excluded."
                     )
                     LazyColumn(Modifier.weight(1f)) {
-                        items(plan.items) { c -> ReviewItem(c, badges[c.choice.id]) }
+                        items(plan.items, key = { it.choice }) { item ->
+                            var badge by remember(item) { mutableStateOf<AppBadge?>(null) }
+                            if (item.choice.isApp)
+                                LaunchedEffect(item) {
+                                    badge =
+                                        flow.previews.load(
+                                            item.choice,
+                                            item.version,
+                                            item.parts.map {
+                                                FileInfo(it.path, it.size, it.modifiedSeconds)
+                                            },
+                                        )
+                                }
+                            ReviewItem(item, badge)
+                        }
                     }
                 }
                 if (message.isNotBlank()) Notice(message)
@@ -242,6 +143,7 @@ internal fun BackupContent(
                             else -> 1
                         }
                     val completed = if (result != null) 4 else step - 1
+                    WizardSteps(backupSteps, current = step - 1, finished = result != null)
                     Text(
                         "Step $step of 4  •  " +
                             when (step) {
@@ -268,16 +170,13 @@ internal fun BackupContent(
                             }
                             if (review == null) {
                                 Button(
-                                    {
-                                        runTask {
-                                            val plan = flow.review(selected)
-                                            badges = flow.badges(plan)
-                                            review = plan
-                                        }
-                                    },
-                                    enabled = !busy && selected.isNotEmpty() && destination != null,
+                                    { runTask { review = flow.review(selection.selected) } },
+                                    enabled =
+                                        !busy &&
+                                            selection.selected.isNotEmpty() &&
+                                            destination != null,
                                 ) {
-                                    Text("Review ${selected.size} selected items")
+                                    Text("Review ${selection.selected.size} selected items")
                                 }
                             } else
                                 Button({

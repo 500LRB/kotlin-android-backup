@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import local.androidbackup.core.Availability
 import local.androidbackup.core.DeviceMode
 
 private val light = lightColorScheme(primary = Color(0xff12665c), onPrimary = Color.White,
@@ -44,8 +45,14 @@ fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, browse: () -> String?,
                             Text(Product.name, fontWeight = FontWeight.SemiBold)
                         }
                         Spacer(Modifier.height(32.dp))
-                        listOf(Page.OVERVIEW, Page.BACKUP, Page.DEVICES, Page.WIRELESS).forEach { Nav(it, s.page, send) }
-                        if (s.selected != null) Nav(Page.INFO, s.page, send)
+                        listOf(Page.OVERVIEW, Page.DEVICES, Page.WIRELESS, Page.INFO).forEach {
+                            Nav(it, s.page, send, enabled = it != Page.INFO || s.selected != null)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider()
+                        Spacer(Modifier.height(10.dp))
+                        Nav(Page.BACKUP, s.page, send)
+                        Nav(Page.RESTORE, s.page, send, enabled = false)
                         Spacer(Modifier.weight(1f))
                         Nav(Page.SETTINGS, s.page, send)
                         Nav(Page.ABOUT, s.page, send)
@@ -61,6 +68,7 @@ fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, browse: () -> String?,
                             Page.SETTINGS -> Settings(s, send, browse)
                             Page.WIRELESS -> Wireless(s, send)
                             Page.BACKUP -> backupBody()
+                            Page.RESTORE -> Detail("Coming in Milestone 3")
                             Page.INFO -> Information(s, send)
                             Page.ABOUT -> Text("${Product.name} is a local desktop utility for inspecting authorized Android devices.\n\nVersion 0.1.0  •  Apache License 2.0\n\nThis foundation build supports ADB connectivity and read-only inspection. Directory backup is available after device inspection. Restore is planned.")
                         }
@@ -74,16 +82,23 @@ fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, browse: () -> String?,
 }
 
 @Composable
-private fun Nav(page: Page, selected: Page, send: (Action) -> Unit) {
+private fun Nav(page: Page, selected: Page, send: (Action) -> Unit, enabled: Boolean = true) {
     val active = page == selected
     Surface(shape = RoundedCornerShape(7.dp),
         color = if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-        contentColor = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant) {
-        Row(Modifier.fillMaxWidth().selectable(active, role = Role.Tab) { send(Action.Navigate(page)) }
+        contentColor = when {
+            !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+            active -> MaterialTheme.colorScheme.onPrimaryContainer
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        }) {
+        Row(Modifier.fillMaxWidth().selectable(active, enabled = enabled, role = Role.Tab) { send(Action.Navigate(page)) }
             .padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
             Glyph(page)
             Spacer(Modifier.width(12.dp))
-            Text(page.title, style = MaterialTheme.typography.labelLarge)
+            Column {
+                Text(page.title, style = MaterialTheme.typography.labelLarge)
+                if (page == Page.RESTORE) Text("Coming in Milestone 3", style = MaterialTheme.typography.labelSmall)
+            }
         }
     }
     Spacer(Modifier.height(3.dp))
@@ -99,7 +114,7 @@ private fun Glyph(page: Page) {
             CornerRadius(1.4f*u), style = Stroke(1.5f*u))
         when (page) {
             Page.OVERVIEW -> { rect(2,2,6,6); rect(12,2,6,6); rect(2,12,6,6); rect(12,12,6,6) }
-            Page.BACKUP -> { rect(2,5,16,13); line(6,2,14,2); line(7,10,13,10) }
+            Page.BACKUP, Page.RESTORE -> { rect(2,5,16,13); line(6,2,14,2); line(7,10,13,10) }
             Page.DEVICES -> { rect(5,1,10,18); line(9,16,11,16) }
             Page.WIRELESS -> { listOf(8f,5f).forEach { r -> drawArc(color, 220f, 100f, false,
                 Offset((10-r)*u,(15-r)*u), Size(2*r*u,2*r*u), style = Stroke(1.7f*u)) }; drawCircle(color,1.5f*u,Offset(10*u,15*u)) }
@@ -149,6 +164,21 @@ private fun Overview(s: ScreenState, send: (Action) -> Unit) {
                 TextButton({ send(Action.Navigate(Page.WIRELESS)) }) { Text("Wireless debugging") }
             }
         }
+        Panel {
+            Heading("Device capabilities")
+            val report = s.info
+            if (report == null) {
+                Detail("Inspect an authorized device to check access and provider availability.")
+            } else {
+                Detail("Root  •  ${report.root.label}")
+                Detail("Companion  •  Not evaluated")
+                val capabilities = report.capabilities(s.nonRoot).map { it.backup }
+                Detail("Backup capability checks  •  " + Availability.entries.joinToString("  •  ") { availability ->
+                    "${capabilities.count { it.availability == availability }} ${availability.label.lowercase()}"
+                })
+                TextButton({ send(Action.Navigate(Page.INFO)) }) { Text("View device diagnostics") }
+            }
+        }
     }
 }
 
@@ -161,6 +191,7 @@ private fun StatusBar(s: ScreenState, send: (Action) -> Unit) {
             Text(stage?.let { "Device setup  •  Step ${it.ordinal + 1} of ${Stage.entries.size}  •  ${it.title}" }
                 ?: (s.selected?.let { "Selected device  •  ${it.serial}" } ?: "No device selected"),
                 style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (stage != null) WizardSteps(Stage.entries.map { it.title }, stage.ordinal)
             val progress = s.progress
             if (progress != null) {
                 Detail("${progress.phase}  •  ${progress.completed}/${progress.total} checks")

@@ -36,7 +36,7 @@ The app remembers theme, custom ADB path and the default **Attempt without root*
 
 ## Create a directory backup
 
-Choose **New backup** on Overview or open **Backup** in the sidebar. Complete device inspection if prompted. Select user apps, system apps, files or folders from the current profile’s public storage categories. Search the inventory or load sizes and versions to sort it. Selecting a folder includes its eligible descendants. Hidden entries, cache folders and symbolic links are excluded.
+Choose **New backup** on Overview or in the sidebar. Complete device inspection if prompted. Expand a category to select individual APKs, files or folders, or use its **Select all** checkbox. Search by package ID, path or loaded app name. **Load app details** reads the remaining apps in expanded categories. **Estimate selected sizes** fills in missing size information. Selecting a folder includes its eligible descendants. Hidden entries, cache folders and symbolic links are excluded.
 
 Choose a writable destination and select **Review**. Check the source device, Android user, destination and selected apps or files. Expand an app to inspect its APK split names and sizes. **Confirm and back up** starts transfer and verification. The bottom bar shows overall and current-file progress, speed and file ETA when available, and offers cancellation even when you navigate away. The result shows the snapshot location and warnings. To retry interrupted work, inspect the same profile, repeat the selection and choose the same destination. [Directory format and recovery](docs/BACKUP_FORMAT.md)
 

@@ -7,84 +7,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.dp
-import java.nio.file.Files
-import java.util.zip.ZipFile
-import javax.imageio.ImageIO
-import kotlinx.coroutines.*
 import local.androidbackup.backup.*
-import net.dongliu.apk.parser.ApkFile
 
 internal data class AppBadge(val name: String?, val icon: ImageBitmap?)
-
-internal suspend fun BackupWorkflow.badges(plan: BackupPlan): Map<String, AppBadge> =
-    withContext(Dispatchers.IO) {
-        buildMap {
-            for (item in plan.items.filter { it.choice.category.endsWith("apps") }) {
-                val base =
-                    item.parts.firstOrNull { it.path.endsWith("/base.apk") }
-                        ?: item.parts.singleOrNull()
-                        ?: continue
-                if (base.size > 128L * 1024 * 1024) continue
-                val temp = Files.createTempFile("app-review-", ".apk")
-                try {
-                    source.copy(base, temp) {}
-                    ZipFile(temp.toFile()).use { zip ->
-                        if (
-                            listOf("AndroidManifest.xml", "resources.arsc").any {
-                                val entry = zip.getEntry(it)
-                                entry != null && entry.size !in 0..16_777_216
-                            }
-                        )
-                            return@use
-                        ApkFile(temp.toFile()).use { apk ->
-                            val meta = apk.apkMeta
-                            val name = meta.label?.takeIf { it.isNotBlank() && !it.startsWith("@") }
-                            val entry =
-                                apk.iconPaths
-                                    .asSequence()
-                                    .map { it.path }
-                                    .filter {
-                                        it.endsWith(".png", true) || it.endsWith(".jpg", true)
-                                    }
-                                    .mapNotNull(zip::getEntry)
-                                    .firstOrNull { it.size in 1..2_097_152 }
-                            val icon =
-                                if (entry != null && entry.size in 1..2_097_152)
-                                    zip.getInputStream(entry).use { stream ->
-                                        ImageIO.createImageInputStream(stream).use image@{ input ->
-                                            val reader =
-                                                ImageIO.getImageReaders(input)
-                                                    .asSequence()
-                                                    .firstOrNull() ?: return@image null
-                                            try {
-                                                reader.input = input
-                                                if (
-                                                    reader.getWidth(0) in 1..1024 &&
-                                                        reader.getHeight(0) in 1..1024
-                                                )
-                                                    reader.read(0).toComposeImageBitmap()
-                                                else null
-                                            } finally {
-                                                reader.dispose()
-                                            }
-                                        }
-                                    }
-                                else null
-                            put(item.choice.id, AppBadge(name, icon))
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    /* Optional artwork and labels have UI fallbacks. */
-                } finally {
-                    Files.deleteIfExists(temp)
-                }
-            }
-        }
-    }
 
 internal fun formatSize(bytes: Long): String {
     val units = listOf("B", "KiB", "MiB", "GiB", "TiB")
@@ -100,38 +26,25 @@ internal fun formatSize(bytes: Long): String {
 @Composable
 internal fun ReviewItem(item: Capture, badge: AppBadge?) {
     var expanded by remember(item) { mutableStateOf(false) }
-    val app = item.choice.category.endsWith("apps")
+    val app = item.choice.isApp
     val id = item.choice.id
     Panel {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (app) {
-                if (badge?.icon != null)
-                    Image(badge.icon, "${badge.name ?: id} app icon", Modifier.size(40.dp))
-                else
-                    Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                    ) {
-                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                            Text("APK", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-            }
+            if (app) AppIcon(id, badge)
             Column(Modifier.weight(1f)) {
-                Heading(
-                    badge?.name
-                        ?: (if (app) id.substringAfterLast('.') else id.substringAfterLast('/'))
-                            .replace('_', ' ')
-                            .replaceFirstChar(Char::uppercase)
-                )
-                Detail(id)
-                if (app)
+                val name = if (app) badge?.name ?: id else id.substringAfterLast('/')
+                Heading(name)
+                if (app && name != id) Detail(id)
+                CapabilityBadge(adbCapability(available = true))
+                if (app) {
                     Detail(
                         "Version ${item.versionName ?: "unknown"}  •  Code ${item.version ?: "unknown"}"
                     )
+                    Detail("APK selected  •  App data unavailable")
+                }
             }
             Text(formatSize(item.parts.sumOf { it.size }))
         }
@@ -156,6 +69,7 @@ internal fun OperationBar(status: TransferStatus?, cancel: () -> Unit) {
     var diagnostics by remember { mutableStateOf(false) }
     val verifying =
         status?.phase?.let { it.startsWith("Verifying") || it.startsWith("Rechecking") } == true
+    WizardSteps(backupSteps, current = 2)
     Row(verticalAlignment = Alignment.CenterVertically) {
         Heading("Step 3 of 4  •  " + if (verifying) "Verification" else "Backup in progress")
         Spacer(Modifier.weight(1f))
@@ -195,11 +109,37 @@ internal fun OperationBar(status: TransferStatus?, cancel: () -> Unit) {
     Detail(
         listOfNotNull(
                 "${status.completed} completed • ${status.count-status.completed} remaining",
-                "${status.elapsedSeconds}s elapsed",
+                "${formatDuration(status.elapsedSeconds)} elapsed",
                 status.speed?.let { "${formatSize(it)}/s" },
-                status.itemEtaSeconds?.let { "File ETA ${it}s" },
+                status.itemEtaSeconds?.let { "File ETA ${formatDuration(it)}" },
             )
             .joinToString("  •  ")
     )
     if (diagnostics) Detail("${status.phase}  •  ${status.item}")
 }
+
+@Composable
+internal fun AppIcon(packageId: String, badge: AppBadge?) {
+    if (badge?.icon != null) {
+        Image(badge.icon, "${badge.name ?: packageId} app icon", Modifier.size(36.dp))
+    } else {
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.primaryContainer,
+        ) {
+            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                Text("APK", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+internal fun formatDuration(seconds: Long): String =
+    buildList {
+            val hours = seconds / 3600
+            val minutes = seconds / 60 % 60
+            if (hours > 0) add("${hours}h")
+            if (minutes > 0) add("${minutes}m")
+            add("${seconds % 60}s")
+        }
+        .joinToString(" ")
