@@ -1,10 +1,18 @@
 # Implementation status
 
-**2026-11-29 · Milestone 1 in progress**
+## 2026-11-30 · Milestone 2 directory backups
+
+Implemented selection, review, transfer, verification and results for split APKs and public files. The selector supports user/system packages, recursive folders, search, bulk selection, selected-only filtering and sorting by identifier, size or version. Package details load on request. Snapshots include a portable manifest and signer fingerprints where available. The destination journal supports verified reuse after interruption. [Format and guarantees](BACKUP_FORMAT.md)
+
+The Linux build passed 34 tests. A Compose UI test selected a synthetic split package, reviewed it without destination writes, confirmed it and inspected the published snapshot. Its synthetic APK bytes produced the expected signature warning. A second Compose test backed up a public folder, checked the published file bytes and verified the manifest retained its empty subdirectory. Other tests exercised bounded binary transfer, quoted paths, profile changes, missing splits, empty folders, source changes, corruption, cancellation and retry.
+
+The selector uses package IDs as label fallbacks. Installed app artwork, user-defined exclusion patterns, removable storage and a dedicated recovery browser remain open. The next hardware checks are a signed split APK set and a large public file on a designated Android device, followed by disconnect and retry. Windows runtime remains unverified.
+
+## 2026-11-29 · Milestone 1 session record
 
 The first working path runs from ADB discovery through selecting an authorized device, inspecting it and copying its metadata. The repository began with the specification and engineering guide. Two Gradle modules now separate the desktop UI from the ADB and device logic.
 
-## Delivered
+### Delivered
 
 | Area | Behavior |
 | --- | --- |
@@ -16,7 +24,7 @@ The first working path runs from ADB discovery through selecting an authorized d
 | Inspection | Cancellable, transport-bound checks for Android and build properties, profile IDs, package count, RAM, storage, battery, ADB features and existing root. Unknown fields remain visible. The copyable report omits the connection ID. |
 | Access reporting | Separate backup and restore capability results, method labels, denial and unknown states. Root-manager consent applies to one inspection. Unsupported non-root fallbacks give an explicit reason. |
 
-## Verification
+### Verification
 
 | Check | Observed result |
 | --- | --- |
@@ -33,7 +41,7 @@ The screenshot shows the packaged Linux app inspecting synthetic data during the
 
 ![Device inspection of the synthetic test device](images/fixture-inspection.png)
 
-## Partial, planned and untested
+### Partial, planned and untested
 
 - **Hardware validation** awaits an explicitly designated test phone or emulator. USB authorization, multi-device isolation, Android 11+ pairing, root-manager dialogs, profile handling and OEM response differences have fixture coverage only.
 - **ADB setup** supports manual installation. In-app download, checksum verification and extraction are pending.
@@ -43,7 +51,7 @@ The screenshot shows the packaged Linux app inspecting synthetic data during the
 - **Platform coverage** includes a configured Linux/Windows CI matrix. Windows execution, MSI packaging, other Linux distributions and physical-device compatibility remain unverified.
 - **Milestones 2–6** remain planned. Durable backup journals, SQLite indexing, serialized manifests, restore workflows, archive storage and the Android companion will be introduced with their corresponding providers.
 
-## Next steps
+### Next steps
 
 1. Exercise Milestone 1 on designated USB and Android 11+ wireless devices. Capture sanitized fixtures for authorization changes, reconnects and existing root-manager responses.
 2. Finish managed Platform Tools installation, remaining connection paths and host validation.

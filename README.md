@@ -1,6 +1,6 @@
 # Android Backup
 
-A local Kotlin desktop application for inspecting authorized Android devices. This first Milestone 1 implementation covers ADB setup, device selection, wireless pairing and read-only inspection. The project name is provisional. Backup and restore are scheduled for Milestones 2 and 3. [Implementation status](docs/IMPLEMENTATION_STATUS.md)
+A Kotlin desktop application for inspecting authorized Android devices and backing up APK sets and accessible shared files. Restore is scheduled for Milestone 3. [Implementation status](docs/IMPLEMENTATION_STATUS.md)
 
 ## Build and run
 
@@ -23,6 +23,12 @@ The app directory and installers are written under `desktop-app/build/compose/bi
 4. **Device information** shows the result, field-level unknowns, capability explanations and a copyable report that omits the connection ID. If the target disconnects or its transport changes, select it again.
 
 The app remembers theme, custom ADB path and the default **Attempt without root** preference. Pairing codes and device reports remain transient. The official Platform Tools installation retains its own authorization records.
+
+## Create a directory backup
+
+After inspecting the device, choose **New backup**. Select user apps, system apps, files or folders from the current profile’s public storage categories. Search the inventory or load sizes and versions to sort it. Selecting a folder includes its eligible descendants. Hidden entries, cache folders and symbolic links are excluded.
+
+Choose a writable destination and select **Review**. Check the source device, Android user, destination and component list. **Confirm and back up** starts transfer and verification. The result shows the snapshot location and warnings. To retry interrupted work, inspect the same profile, repeat the selection and choose the same destination. [Directory format and recovery](docs/BACKUP_FORMAT.md)
 
 ## Project guide
 

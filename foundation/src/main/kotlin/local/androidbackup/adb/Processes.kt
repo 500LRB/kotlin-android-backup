@@ -32,7 +32,10 @@ fun interface CommandRunner {
 }
 
 // A pairing secret is stdin only. Neither diagnostic output nor toString includes command data.
-class Command(val executable: Path, val args: List<String>, val input: String? = null, val timeoutMs: Long = 8_000)
+class Command(val executable: Path, val args: List<String>, val input: String? = null, val timeoutMs: Long = 8_000,
+              val transfer: FileTransfer? = null)
+
+data class FileTransfer(val file: Path, val expectedBytes: Long, val progress: (Long) -> Unit)
 
 class HostRunner(private val streamLimit: Int = 512 * 1024) : CommandRunner {
     private val permits = Semaphore(4)
@@ -50,7 +53,22 @@ class HostRunner(private val streamLimit: Int = 512 * 1024) : CommandRunner {
     private suspend fun runProcess(request: Command): Reply = coroutineScope {
         val process = ProcessBuilder(listOf(request.executable.toString()) + request.args).start()
         try {
-            val stdout = async(Dispatchers.IO) { drain(process.inputStream) }
+            val stdout = async(Dispatchers.IO) { if (request.transfer == null) drain(process.inputStream) else {
+                val transfer = request.transfer
+                java.nio.file.Files.newOutputStream(transfer.file).use { sink ->
+                    val buffer = ByteArray(65536)
+                    var total = 0L
+                    while (true) {
+                        val n = process.inputStream.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        if (total > transfer.expectedBytes) throw AdbFailure("Source exceeded its reviewed size.")
+                        sink.write(buffer, 0, n)
+                        transfer.progress(total)
+                    }
+                }
+                ""
+            } }
             val stderr = async(Dispatchers.IO) { drain(process.errorStream) }
             process.outputStream.use { if (request.input != null) it.write(request.input.toByteArray(Charsets.UTF_8)) }
             while (!process.waitFor(40, TimeUnit.MILLISECONDS)) currentCoroutineContext().ensureActive()

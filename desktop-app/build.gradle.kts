@@ -12,6 +12,7 @@ dependencies {
     implementation(libs.material3)
     implementation(libs.coroutines)
     testImplementation(libs.junit)
+    testImplementation(compose.desktop.uiTestJUnit4)
 }
 
 compose.desktop {

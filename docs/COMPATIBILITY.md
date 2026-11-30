@@ -17,7 +17,11 @@
 | Read-only metadata | Queries selected transport and current user. Unavailable OEM fields display as unknown. Exposes package count, visible user IDs and accessible filesystem statistics. |
 | Existing root | Shell UID, optional bounded approval probe, denial, unavailable and unknown states. Hardware behavior and root-manager variations await testing. |
 | Device report | Standard ADB observations can be copied to the clipboard. Restoring a report is unavailable. |
-| APKs, private app data and contacts | Separate backup and restore availability are shown. All three transfer providers are pending. Changing the non-root preference cannot enable an absent provider. |
+| APKs, private app data and contacts | Separate backup and restore availability are shown. APK directory backup is implemented. Private app data, contacts and restore providers are pending. Changing the non-root preference cannot enable an absent provider. |
 | Companion | Planned. Installation and presence checks are unavailable in this build. |
 
 The first hardware validation should cover authorized and unauthorized USB devices together, disconnect/reconnect during inspection, and pairing followed by connection on an Android 11+ device.
+
+## Backup limits
+
+Backup requires profile-scoped package-manager queries and shell utilities including realpath, stat, find with NUL-delimited output and sha256sum. Support varies by device. Public sources are DCIM, Pictures, Movies, Music, Download and Documents under the inspected user's emulated storage. Failed or oversized listings stop the query. Other volumes and protected files are outside this provider. Tests cover the desktop UI, synthetic device responses and real temporary files on Linux. Physical devices, Windows execution, power loss and network-mounted destinations await validation.

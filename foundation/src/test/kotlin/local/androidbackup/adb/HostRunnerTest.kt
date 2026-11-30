@@ -25,6 +25,17 @@ class HostRunnerTest {
         assertEquals(9, reply.exit)
     }
 
+    @Test fun binaryTransferPreservesBytesAndEnforcesReviewedLimit() = runBlocking {
+        val path = files.newFile().toPath()
+        val sizes = mutableListOf<Long>()
+        val command = Command(java,args("binary"),transfer=FileTransfer(path,4,sizes::add))
+        runner.execute(command).checked()
+        assertArrayEquals(byteArrayOf(0,-1,10,0),Files.readAllBytes(path))
+        assertEquals(4L,sizes.last())
+        val overflow = Command(java,args("binary"),transfer=FileTransfer(path,3){})
+        assertTrue(runCatching { runner.execute(overflow) }.exceptionOrNull() is AdbFailure)
+    }
+
     @Test fun excessOnBothPipesDrainsWithoutDeadlock() {
         val error = assertThrows(AdbFailure::class.java) { runBlocking { runner.execute(Command(java, args("flood"))) } }
         assertTrue(error.message!!.contains("limit"))
