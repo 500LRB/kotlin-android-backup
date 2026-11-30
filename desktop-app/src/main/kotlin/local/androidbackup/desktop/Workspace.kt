@@ -11,7 +11,7 @@ import java.io.IOException
 
 enum class Page(val title: String) {
     OVERVIEW("Overview"), BACKUP("New backup"), DEVICES("Connected devices"), WIRELESS("Wireless debugging"), INFO("Device information"),
-    SETTINGS("Settings"), ABOUT("About")
+    RESTORE("Restore"), SETTINGS("Settings"), ABOUT("About")
 }
 enum class Stage(val title: String, val page: Page) {
     TOOLS("Validate ADB", Page.SETTINGS), DEVICE("Select device", Page.DEVICES), INSPECT("Inspect device", Page.INFO)
@@ -72,7 +72,7 @@ class Workspace(
 
     fun dispatch(action: Action) {
         when (action) {
-            is Action.Navigate -> mutable.value = s.copy(page = action.page)
+            is Action.Navigate -> if (action.page != Page.RESTORE) mutable.value = s.copy(page = action.page)
             is Action.Configure -> {
                 preferences(s.prefs.copy(adbPath = action.path.trim()))
                 configure(s.prefs.adbPath)

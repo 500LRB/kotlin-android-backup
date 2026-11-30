@@ -2,7 +2,7 @@ package local.androidbackup.desktop
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -35,6 +35,40 @@ class BackupFlowTest {
                 tmp.root.toPath()
             }
         }
+    }
+
+    @Test
+    fun finishingDeviceSetupRestoresTheNormalStatusBar() {
+        val session = DeviceSession("fixture", 7)
+        val report = Inspection(session, emptyMap(), RootState.UNKNOWN, null, emptyList())
+        ui.setContent {
+            var screen by remember {
+                mutableStateOf(
+                    ScreenState(
+                        Preferences(Theme.Dark),
+                        page = Page.INFO,
+                        stage = Stage.INSPECT,
+                        selected = session,
+                        info = report,
+                    )
+                )
+            }
+            DesktopScreen(
+                screen,
+                { if (it == Action.Next) screen = screen.copy(stage = null) },
+                { null },
+                {},
+                null,
+            )
+        }
+        val steps =
+            ui.onNodeWithContentDescription(
+                "Validate ADB, completed. Select device, completed. Inspect device, current"
+            )
+        steps.assertExists()
+        ui.onNodeWithText("Finish").performClick()
+        steps.assertDoesNotExist()
+        ui.onNodeWithText("Selected device  •  fixture").assertIsDisplayed()
     }
 
     @Test
@@ -79,19 +113,15 @@ class BackupFlowTest {
                 Inspection(session, emptyMap(), RootState.UNKNOWN, 0, emptyList()),
             )
         openWizard(flow)
-        ui.waitUntil(10000) {
-            ui.onNodeWithText("User apps")
-                .fetchSemanticsNode()
-                .config
-                .contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled)
-                .not()
-        }
-        ui.onNodeWithText("User apps").performClick()
-        ui.onNodeWithText("Documents").performClick()
+        val categories = ui.onNodeWithTag("backup-categories")
+        categories.performScrollToKey("Contacts")
+        ui.onNodeWithText("Contacts").assertIsNotEnabled()
+        categories.performScrollToKey("Documents")
+        ui.onNodeWithText("+  Documents", substring = true).performClick()
         ui.waitUntil(10000) {
             ui.onAllNodesWithText("Folder • $dir").fetchSemanticsNodes().isNotEmpty()
         }
-        ui.onNodeWithText("Folder • $dir").performClick()
+        ui.onNodeWithContentDescription("Select $dir").performClick()
         ui.onNodeWithText("Choose destination directory").performClick()
         ui.onNodeWithText("Review 1 selected items").performClick()
         ui.waitUntil(10000) {
@@ -112,6 +142,7 @@ class BackupFlowTest {
         val bytes = javaClass.getResourceAsStream("/field-notes.apk")!!.use { it.readBytes() }
         val releaseTransfer = kotlinx.coroutines.CompletableDeferred<Unit>()
         val executing = java.util.concurrent.atomic.AtomicBoolean(false)
+        val previews = java.util.concurrent.atomic.AtomicInteger()
         val hash =
             MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") {
                 "%02x".format(it)
@@ -127,15 +158,22 @@ class BackupFlowTest {
                     when {
                         args.last() == "get-serialno" -> "fixture"
                         args.last() == "get-current-user" -> "0"
-                        "packages" in args -> "package:example.fixture"
-                        "path" in args -> "package:/data/app/base.apk\npackage:/data/app/split.apk"
+                        "packages" in args -> "package:example.fixture\npackage:ez.other"
+                        "path" in args ->
+                            if (args.last() == "ez.other") "package:/data/app/other.apk"
+                            else "package:/data/app/base.apk\npackage:/data/app/split.apk"
                         "dumpsys" in args ->
-                            "versionName=1.0\nversionCode=1\nsplits=[base, config.test]"
+                            if (args.last() == "ez.other")
+                                "versionName=1.0\nversionCode=1\nsplits=[base]"
+                            else "versionName=1.0\nversionCode=1\nsplits=[base, config.test]"
                         "realpath" in args -> args.last().trim('\'')
                         "test" in args -> ""
-                        "stat" in args -> "${bytes.size} 123"
+                        "stat" in args ->
+                            if (args.last().contains("other.apk")) "18000000 123"
+                            else "${bytes.size} 123"
                         "sha256sum" in args -> "$hash  -"
                         "exec-out" in args -> {
+                            if (!executing.get()) previews.incrementAndGet()
                             val transfer = requireNotNull(request.transfer)
                             Files.write(transfer.file, bytes)
                             transfer.progress(bytes.size.toLong())
@@ -154,22 +192,50 @@ class BackupFlowTest {
             )
         openWizard(flow)
         ui.waitUntil(10000) {
-            ui.onAllNodesWithText("example.fixture").fetchSemanticsNodes().isNotEmpty()
+            ui.onAllNodesWithContentDescription("Field Notes app icon")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
         }
-        ui.onNodeWithText("example.fixture").performClick()
+        val search = ui.onNodeWithText("Search apps or files")
+        search.performTextInput("Field Notes")
+        ui.onNodeWithContentDescription("Field Notes app icon").assertIsDisplayed()
+        ui.onNodeWithText("ez.other").assertDoesNotExist()
+        search.performTextClearance()
+        ui.onNodeWithContentDescription("App data for example.fixture").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("Select APK for example.fixture").performClick()
+        val selectAll = ui.onNodeWithContentDescription("Select all User apps")
+        selectAll.assert(
+            SemanticsMatcher.expectValue(
+                androidx.compose.ui.semantics.SemanticsProperties.ToggleableState,
+                androidx.compose.ui.state.ToggleableState.Indeterminate,
+            )
+        )
+        ui.onNodeWithText("−  User apps", substring = true).performClick()
+        ui.onNodeWithContentDescription("Select APK for example.fixture").assertDoesNotExist()
+        ui.onNodeWithText("+  User apps", substring = true).performClick()
+        ui.onNodeWithContentDescription("Select APK for example.fixture").assertIsOn()
+        selectAll.performClick().assertIsOn()
+        selectAll.performClick().assertIsOff()
+        ui.onNodeWithContentDescription("Select APK for example.fixture").performClick()
         ui.onNodeWithText("Choose destination directory").performClick()
         ui.onNodeWithText("Review 1 selected items").performClick()
         ui.waitUntil(10000) {
             ui.onAllNodesWithText("Confirm and back up").fetchSemanticsNodes().isNotEmpty()
         }
         Assert.assertTrue(tmp.root.listFiles()!!.isEmpty())
+        ui.waitUntil(10000) {
+            ui.onAllNodesWithContentDescription("Field Notes app icon")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
         ui.onNodeWithText("Field Notes").assertExists()
-        ui.onNodeWithContentDescription("Field Notes app icon").assertExists()
         ui.onNodeWithText("base.apk", substring = true).assertDoesNotExist()
         ui.onNodeWithText("Show 2 APK components").performClick()
         ui.onNodeWithText("base.apk", substring = true).assertExists()
         ui.onNodeWithText("Overview").performClick()
-        ui.onNodeWithText("Restore").assertIsNotEnabled()
+        ui.onAllNodesWithText("Restore").assertCountEquals(2)
+        ui.onAllNodesWithText("Restore")[0].assertIsNotEnabled()
+        ui.onAllNodesWithText("Restore")[1].assertIsNotEnabled()
         ui.onNode(
                 hasText("New backup") and
                     hasClickAction() and
@@ -202,6 +268,7 @@ class BackupFlowTest {
             ui.onAllNodesWithText("Completed with warnings").fetchSemanticsNodes().isNotEmpty()
         }
         val snapshot = tmp.root.listFiles()!!.single { it.name.startsWith("backup-") }
+        Assert.assertEquals(1, previews.get())
         Assert.assertEquals(2, snapshot.listFiles()!!.count { it.extension == "apk" })
         Assert.assertTrue(snapshot.resolve("manifest.json").isFile)
     }

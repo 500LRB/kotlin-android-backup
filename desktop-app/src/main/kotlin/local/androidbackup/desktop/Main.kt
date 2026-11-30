@@ -62,7 +62,7 @@ fun main() {
                         workspace.dispatch(Action.Navigate(Page.OVERVIEW))
                     }, layout = { content, bar, operating ->
                         DesktopScreen(screen, send, browse, content,
-                            if (screen.page == Page.BACKUP || operating) bar else null)
+                            if (operating || (screen.page == Page.BACKUP && screen.stage == null)) bar else null)
                     }) {
                         val chooser = javax.swing.JFileChooser().apply { fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY }
                         if (chooser.showOpenDialog(window) == javax.swing.JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null

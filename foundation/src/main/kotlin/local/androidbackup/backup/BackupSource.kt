@@ -228,16 +228,28 @@ class BackupSource(
         )
     }
 
-    suspend fun copy(part: Part, file: Path, progress: (Long) -> Unit) {
+    suspend fun copy(part: Part, file: Path, progress: (Long) -> Unit) =
+        transfer(part.path, part.size, file, progress = progress)
+
+    suspend fun copyPreview(file: FileInfo, destination: Path) =
+        transfer(file.path, file.size, destination, timeoutMs = 30_000) {}
+
+    private suspend fun transfer(
+        path: String,
+        size: Long,
+        file: Path,
+        timeoutMs: Long = 900_000,
+        progress: (Long) -> Unit,
+    ) {
         validate()
         runner
             .execute(
                 Command(
                     installation.path,
                     // ADB exec-out escapes arguments after the command on the host.
-                    prefix + listOf("exec-out", "cat", part.path),
-                    timeoutMs = 900_000,
-                    transfer = FileTransfer(file, part.size, progress),
+                    prefix + listOf("exec-out", "cat", path),
+                    timeoutMs = timeoutMs,
+                    transfer = FileTransfer(file, size, progress),
                 )
             )
             .checked()
