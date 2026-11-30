@@ -28,7 +28,7 @@ private val dark = darkColorScheme(primary = Color(0xff8bd7c7), onPrimary = Colo
     onSurface = Color(0xffe1eae5), onSurfaceVariant = Color(0xffb4c7be), outlineVariant = Color(0xff3a4a44))
 
 @Composable
-fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, browse: () -> String?) {
+fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, newBackup: (() -> Unit)?, browse: () -> String?) {
     val darkMode = when (s.prefs.theme) { Theme.System -> isSystemInDarkTheme(); Theme.Dark -> true; Theme.Light -> false }
     MaterialTheme(colorScheme = if (darkMode) dark else light, typography = desktopTypography) {
         Surface(Modifier.fillMaxSize()) {
@@ -46,6 +46,7 @@ fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, browse: () -> String?)
                         Spacer(Modifier.height(32.dp))
                         listOf(Page.OVERVIEW, Page.DEVICES, Page.WIRELESS).forEach { Nav(it, s.page, send) }
                         if (s.selected != null) Nav(Page.INFO, s.page, send)
+                        if (newBackup != null) TextButton(newBackup) { Text("New backup") }
                         Spacer(Modifier.weight(1f))
                         Nav(Page.SETTINGS, s.page, send)
                         Nav(Page.ABOUT, s.page, send)
@@ -61,7 +62,7 @@ fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, browse: () -> String?)
                             Page.SETTINGS -> Settings(s, send, browse)
                             Page.WIRELESS -> Wireless(s, send)
                             Page.INFO -> Information(s, send)
-                            Page.ABOUT -> Text("${Product.name} is a local desktop utility for inspecting authorized Android devices.\n\nVersion 0.1.0  •  Apache License 2.0\n\nThis foundation build supports ADB connectivity and read-only inspection. Backup and restore are planned.")
+                            Page.ABOUT -> Text("${Product.name} is a local desktop utility for inspecting authorized Android devices.\n\nVersion 0.1.0  •  Apache License 2.0\n\nThis foundation build supports ADB connectivity and read-only inspection. Directory backup is available after device inspection. Restore is planned.")
                         }
                     }
                 }

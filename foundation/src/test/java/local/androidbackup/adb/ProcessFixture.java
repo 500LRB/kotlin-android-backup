@@ -12,6 +12,7 @@ public final class ProcessFixture {
                 System.err.print("fixture error");
                 System.exit(9);
             }
+            case "binary" -> System.out.write(new byte[] {0, -1, 10, 0});
             case "flood" -> {
                 byte[] block = new byte[8192];
                 for (int i = 0; i < 64; i++) {
