@@ -2,9 +2,9 @@
 
 | Environment | Evidence |
 | --- | --- |
-| Debian 13 x86-64, Temurin 21.0.13, X11 | Wrapper build, JVM test suite, Compose window and Linux app image exercised in the development workspace. The virtual display uses Skiko’s software renderer after OpenGL fallback. |
+| Debian 13 x86-64, Temurin 21.0.13, X11 | Gradle 9.9.3 build and JVM tests passed. The executable fat JAR and application extracted from the amd64 DEB both opened their windows on a virtual display. |
 | Android Platform Tools 37.0.3 for Linux | Validated ADB 1.0.41 and the revision. The real server started and returned an empty device list. |
-| Windows 10/11 x86-64 | Targeted. Windows wrapper, native path conventions, MSI task and CI job are configured. A Windows runner has yet to execute this change. |
+| Windows 10/11 x86-64 | Targeted. The Windows x64 Skiko runtime JAR resolved on Linux. The CI job is configured to build, test and upload the MSI and executable fat JAR. Windows execution and MSI packaging await a hosted runner. |
 | Other desktop distributions and CPU architectures | No test results in this session. |
 | Android API 23 through current | Product target. Device behavior in this session was exercised with synthetic fixtures. No physical phone or emulator was attached. |
 

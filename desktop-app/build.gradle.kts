@@ -13,7 +13,12 @@ dependencies {
     implementation(libs.apkParser)
     implementation(libs.coroutines)
     testImplementation(libs.junit)
-    testImplementation(compose.desktop.uiTestJUnit4)
+    testImplementation(libs.compose.ui.test.junit4)
+    constraints {
+        testImplementation(libs.guava) {
+            because("Compose UI tests transitively select Guava versions affected by CVE-2020-8908, CVE-2023-2976, and CVE-2026-102554")
+        }
+    }
 }
 
 compose.desktop {
