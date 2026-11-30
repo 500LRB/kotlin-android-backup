@@ -176,4 +176,6 @@ At the end of a work session, give a concise, evidence-based summary of:
 
 Make reasonable reversible engineering decisions independently; document assumptions and trade-offs. Seek maintainer clarification for genuinely blocking product decisions, unsafe operations or irreversible actions. Do not overwrite unrelated user work, fabricate results, claim a full backup when only APKs/files were captured, or describe a milestone as complete just because its screens exist.
 
+At the beginning of every new task, fetch the latest remote branch state and verify that the working branch is based on the intended current commit before beginning implementation.
+
 **Definition of done:** The feature has a real backend, honest UI states, appropriate error handling and verification, tests or documented validation, and documentation matching the implemented behavior.
