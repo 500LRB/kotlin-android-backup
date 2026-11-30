@@ -10,7 +10,7 @@ import local.androidbackup.device.*
 import java.io.IOException
 
 enum class Page(val title: String) {
-    OVERVIEW("Overview"), DEVICES("Connected devices"), WIRELESS("Wireless debugging"), INFO("Device information"),
+    OVERVIEW("Overview"), BACKUP("New backup"), DEVICES("Connected devices"), WIRELESS("Wireless debugging"), INFO("Device information"),
     SETTINGS("Settings"), ABOUT("About")
 }
 enum class Stage(val title: String, val page: Page) {

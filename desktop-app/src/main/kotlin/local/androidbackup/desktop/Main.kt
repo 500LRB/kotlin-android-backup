@@ -36,19 +36,43 @@ fun main() {
             val inspected = screen.info
             val installation = screen.installation
             val user = inspected?.fields?.get("Current user")?.toIntOrNull()
-            key(inspected, installation) {
-                var backupOpen by remember { mutableStateOf(false) }
-                if (backupOpen && inspected != null && user != null && installation != null) {
-                    val flow = remember { BackupWorkflow(local.androidbackup.backup.BackupSource(inspected.target,user,installation,runner),inspected) }
-                    BackupWindow(flow) { backupOpen=false }
+            var resumeBackup by remember { mutableStateOf(false) }
+            val send: (Action) -> Unit = { action ->
+                workspace.dispatch(action)
+                if (action == Action.Cancel) resumeBackup = false
+                if (resumeBackup && action == Action.Next && screen.stage == Stage.INSPECT && user != null) {
+                    resumeBackup = false
+                    workspace.dispatch(Action.Navigate(Page.BACKUP))
                 }
-                DesktopScreen(screen, workspace::dispatch, newBackup = if (user != null) ({ backupOpen=true }) else null, browse = {
+            }
+            key(inspected, installation) {
+                var started by remember { mutableStateOf(false) }
+                val browse = {
                     val dialog = FileDialog(window, "Select the ADB executable", FileDialog.LOAD)
                     try {
                         dialog.isVisible = true
                         dialog.files.firstOrNull()?.absolutePath
                     } finally { dialog.dispose() }
-                })
+                }
+                LaunchedEffect(screen.page) { if (screen.page == Page.BACKUP) started = true }
+                if (started && inspected != null && user != null && installation != null) {
+                    val flow = remember { BackupWorkflow(local.androidbackup.backup.BackupSource(inspected.target,user,installation,runner),inspected) }
+                    BackupContent(flow, {
+                        started = false
+                        workspace.dispatch(Action.Navigate(Page.OVERVIEW))
+                    }, layout = { content, bar, operating ->
+                        DesktopScreen(screen, send, browse, content,
+                            if (screen.page == Page.BACKUP || operating) bar else null)
+                    }) {
+                        val chooser = javax.swing.JFileChooser().apply { fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY }
+                        if (chooser.showOpenDialog(window) == javax.swing.JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null
+                    }
+                } else {
+                    DesktopScreen(screen, send, browse, {
+                        Detail("Inspect an authorized device to select its apps and files.")
+                        androidx.compose.material3.Button({ resumeBackup = true; send(Action.Start) }) { androidx.compose.material3.Text("Set up a device") }
+                    }, null)
+                }
             }
         }
     }

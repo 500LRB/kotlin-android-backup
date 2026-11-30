@@ -164,6 +164,8 @@ Suggested paths may be adapted to repository conventions. Do not write documenta
 
 ## 11. Reporting and completion
 
+Open a pull request when repository changes are ready for review and include its link in the completion summary. If the work already has a pull request, update that branch and link the existing request.
+
 At the end of a work session, give a concise, evidence-based summary of:
 
 - What was implemented and which milestone/acceptance criteria it addresses.

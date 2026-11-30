@@ -23,4 +23,6 @@ Tests inject `CommandRunner`, executable checks, platform locations, device brid
 
 ## Backup flow
 
-The backup window is scoped to an inspected transport and user. BackupSource obtains package and public-file inventories and validates the session. BackupWorkflow expands selections, collapses overlapping folders and builds a read-only plan. Confirmation passes the plan to DirectoryBackup with injected copy and revalidation functions. Its journal, verifier and atomic commit operate on the destination filesystem. Transfer events flow back to the window. Closing the window or losing the session cancels its scope. [Directory format](BACKUP_FORMAT.md)
+The backup section shares the desktop shell and is scoped to an inspected transport and user. BackupSource obtains package and public-file inventories and validates the session. BackupWorkflow expands selections, collapses overlapping folders and builds a read-only plan. Confirmation passes the plan to DirectoryBackup with injected copy and revalidation functions. Its journal, verifier and atomic commit operate on the destination filesystem. Transfer and verification events feed the persistent bottom bar. Sidebar navigation preserves the workflow. Losing the inspected session cancels its scope. [Directory format](BACKUP_FORMAT.md)
+
+During review the desktop reads labels and supported raster icons from a temporary copy of each eligible base APK (up to 128 MiB). It deletes the copy after reading it. Missing or unsupported artwork uses a themed APK badge.
