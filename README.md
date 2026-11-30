@@ -4,16 +4,26 @@ A Kotlin desktop application for inspecting authorized Android devices and backi
 
 ## Build and run
 
-Install a 64-bit JDK 21 and set `JAVA_HOME`. The wrapper downloads Gradle 8.14.3 on first use and checks the distribution’s SHA-256. Initial dependency resolution requires network access. The desktop build and tests work independently of the Android SDK and connected devices. A graphical desktop is required to open the application.
+Install a 64-bit JDK 21 and set `JAVA_HOME`. The wrapper downloads Gradle 9.9.3 on first use and checks the distribution’s SHA-256. Initial dependency resolution requires network access. The desktop build and tests work independently of the Android SDK and connected devices. A graphical desktop is required to open the application.
 
 | Task | Linux | Windows PowerShell |
 | --- | --- | --- |
 | Build and test | `./gradlew build test` | `.\gradlew.bat build test` |
 | Launch | `./gradlew :desktop-app:run` | `.\gradlew.bat :desktop-app:run` |
+
+## Package and download
+
+Run packaging on the OS and architecture you want to distribute. Use a JDK 21 that includes `jpackage`. On Debian or Ubuntu, install `dpkg-dev` and `fakeroot`. On Windows, extract the WiX 3.14.1 binaries and add the directory containing `candle.exe` and `light.exe` to `PATH` before starting Gradle. [WiX 3.14.1 download](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm)
+
+| Task | Linux | Windows PowerShell |
+| --- | --- | --- |
 | Build an app directory with a bundled runtime | `./gradlew :desktop-app:createDistributable` | `.\gradlew.bat :desktop-app:createDistributable` |
 | Build a native installer on the matching host | `./gradlew :desktop-app:packageDeb` | `.\gradlew.bat :desktop-app:packageMsi` |
+| Build an executable fat JAR | `./gradlew :desktop-app:packageUberJarForCurrentOS` | `.\gradlew.bat :desktop-app:packageUberJarForCurrentOS` |
 
-The app directory and installers are written under `desktop-app/build/compose/binaries/main/`. Debian packaging needs `dpkg-deb` and `fakeroot`. MSI packaging needs a WiX installation compatible with JDK 21 jpackage. Actual host coverage is recorded in the [compatibility matrix](docs/COMPATIBILITY.md).
+The app directory and native installers are under `desktop-app/build/compose/binaries/main/`. The installers bundle a Java runtime. Fat JARs are under `desktop-app/build/compose/jars/` and include the app, dependencies and native libraries for the build platform. Run the JAR on the matching OS and architecture using `java -jar <file>.jar` with Java 21 or later.
+
+In GitHub, open **Actions**, select a successful **Desktop build** run and download the ZIP for your system from **Artifacts**. Linux x64 has `android-backup-linux-x64-deb` and `android-backup-linux-x64-jar`. Windows x64 has `android-backup-windows-x64-msi` and `android-backup-windows-x64-jar`. Extract the ZIP before running the installer or JAR. [Compatibility matrix](docs/COMPATIBILITY.md)
 
 ## Inspect a device
 
@@ -36,6 +46,7 @@ Choose a writable destination and select **Review**. Check the source device, An
 - [Implementation status and test evidence](docs/IMPLEMENTATION_STATUS.md)
 - [Platform and device coverage](docs/COMPATIBILITY.md)
 - [Security and privacy](docs/SECURITY.md)
+- [Dependency and vulnerability audit](docs/DEPENDENCY_AUDIT.md)
 - [Backup format status](docs/BACKUP_FORMAT.md)
 
 Original source uses the Apache License 2.0. The desktop includes the regular, medium and bold Roboto TrueType faces, copyright Google Inc., under Apache License 2.0. Android Platform Tools are distributed separately by Google. [License](LICENSE) · [Roboto source](https://github.com/googlefonts/roboto-2) · [Bundled font license](desktop-app/src/main/resources/fonts/LICENSE.txt)

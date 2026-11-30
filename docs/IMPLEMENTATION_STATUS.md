@@ -1,5 +1,9 @@
 # Implementation status
 
+## 2026-11-30 · Dependency and packaging maintenance
+
+Gradle 9.9.3, Kotlin 2.4.21, Compose 1.12.2 and the updated dependency set passed 35 tests on Linux with Temurin 21. The amd64 DEB and Linux x64 executable fat JAR both opened their windows on a virtual display. The Windows x64 dependency variant resolved, with MSI creation and Windows tests pending the first hosted CI run with this workflow. [Dependency audit](DEPENDENCY_AUDIT.md) · [Packaging instructions](../README.md#package-and-download)
+
 ## 2026-11-30 · Milestone 2 directory backups
 
 Implemented selection, review, transfer, verification and results for split APKs and public files. The selector supports user/system packages, recursive folders, search, bulk selection, selected-only filtering and sorting by identifier, size or version. Package details load on request. Snapshots include a portable manifest and signer fingerprints where available. The destination journal supports verified reuse after interruption. [Format and guarantees](BACKUP_FORMAT.md)

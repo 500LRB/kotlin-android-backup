@@ -9,3 +9,5 @@ Backup commands validate package IDs and numeric user IDs, quote device paths fo
 ADB controls server startup, device authorizations and its own host keys. The application never issues a server kill, enables USB-assisted TCP/IP, installs software on a device or writes device settings. Connecting a paired endpoint and pairing are explicit host actions. The official download link opens in the user’s browser. Use trusted local executables and trusted networks.
 
 Device output is bounded and parsed as data. Backups contain unencrypted personal files and original Android paths. Use a destination controlled by the owner. The backup provider uses ordinary authorized ADB. Errors shown by the UI use sanitized descriptions. Import validation, archive limits, encryption and handling of protected data become relevant when their respective providers are introduced.
+
+See the [dependency audit](DEPENDENCY_AUDIT.md) for dependency versions, resolved CVEs and remaining CI advisories.
