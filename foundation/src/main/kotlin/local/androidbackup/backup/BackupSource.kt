@@ -234,7 +234,8 @@ class BackupSource(
             .execute(
                 Command(
                     installation.path,
-                    prefix + listOf("exec-out", "cat", quote(part.path)),
+                    // ADB exec-out escapes arguments after the command on the host.
+                    prefix + listOf("exec-out", "cat", part.path),
                     timeoutMs = 900_000,
                     transfer = FileTransfer(file, part.size, progress),
                 )

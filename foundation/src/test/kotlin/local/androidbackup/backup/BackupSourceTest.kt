@@ -71,6 +71,20 @@ class BackupSourceTest {
     }
 
     @Test
+    fun execOutReceivesTheLiteralDevicePath() = runBlocking {
+        for (path in listOf("/data/app/~~fixture/example.app-abc==/base.apk", file)) {
+            val provider = source { args ->
+                when (args) {
+                    listOf("shell", "am", "get-current-user") -> Reply(0, "10", "")
+                    listOf("exec-out", "cat", path) -> Reply(0, "", "")
+                    else -> error("Unexpected command: $args")
+                }
+            }
+            provider.copy(Part(path, 0, "a".repeat(64)), Path.of("unused-test-output")) {}
+        }
+    }
+
+    @Test
     fun profileSwitchBlocksInventoryBeforeReadingFiles() {
         val provider = source { args ->
             assertEquals(listOf("shell", "am", "get-current-user"), args)
