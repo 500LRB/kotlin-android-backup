@@ -6,9 +6,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.*
 import java.nio.file.Path
-import javax.swing.JFileChooser
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import local.androidbackup.backup.*
@@ -45,23 +43,12 @@ internal class BackupWorkflow(val source: BackupSource, private val info: Inspec
 }
 
 @Composable
-internal fun BackupWindow(flow: BackupWorkflow, close: () -> Unit) {
-    Window(
-        onCloseRequest = close,
-        title = "New backup",
-        state = rememberWindowState(width = 860.dp, height = 660.dp),
-    ) {
-        BackupContent(flow, close) {
-            val chooser = JFileChooser().apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY }
-            if (chooser.showOpenDialog(window) == JFileChooser.APPROVE_OPTION)
-                chooser.selectedFile.toPath()
-            else null
-        }
-    }
-}
-
-@Composable
-internal fun BackupContent(flow: BackupWorkflow, close: () -> Unit, pickDirectory: () -> Path?) {
+internal fun BackupContent(
+    flow: BackupWorkflow,
+    close: () -> Unit,
+    layout: @Composable (@Composable () -> Unit, @Composable () -> Unit, Boolean) -> Unit,
+    pickDirectory: () -> Path?,
+) {
     val scope = rememberCoroutineScope()
     var category by remember { mutableStateOf("User apps") }
     var rows by remember { mutableStateOf(emptyList<Choice>()) }
@@ -103,21 +90,24 @@ internal fun BackupContent(flow: BackupWorkflow, close: () -> Unit, pickDirector
         rows = emptyList()
         runTask { rows = flow.source.inventory(category) }
     }
-    MaterialTheme(typography = desktopTypography) {
-        Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Heading("Directory backup")
+    var executing by remember { mutableStateOf(false) }
+    var badges by remember { mutableStateOf(emptyMap<String, AppBadge>()) }
+    layout(
+        {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Detail(
                     "Device ${flow.source.session.serial}  •  Android user ${flow.source.user}  •  Standard ADB"
                 )
-                if (result != null) {
+                if (executing) {
+                    Heading("Creating directory backup")
+                    Detail(destination.toString())
+                } else if (result != null) {
                     Heading(
                         if (result!!.warnings.isEmpty()) "Completed and verified"
                         else "Completed with warnings"
                     )
                     Text(result!!.directory.toString())
                     result!!.warnings.take(5).forEach { Detail(it) }
-                    Button(close) { Text("Close") }
                 } else if (review == null) {
                     var menu by remember { mutableStateOf(false) }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -227,12 +217,6 @@ internal fun BackupContent(flow: BackupWorkflow, close: () -> Unit, pickDirector
                     OutlinedButton({ pickDirectory()?.let { destination = it } }, enabled = !busy) {
                         Text(destination?.toString() ?: "Choose destination directory")
                     }
-                    Button(
-                        { runTask { review = flow.review(selected) } },
-                        enabled = !busy && selected.isNotEmpty() && destination != null,
-                    ) {
-                        Text("Review ${selected.size} selected items")
-                    }
                 } else {
                     val plan = review!!
                     Text("Destination  •  $destination")
@@ -240,59 +224,83 @@ internal fun BackupContent(flow: BackupWorkflow, close: () -> Unit, pickDirector
                         "Unencrypted directory • APKs include package-manager splits. Shared folders exclude hidden entries, cache folders and links. Private app data is excluded."
                     )
                     LazyColumn(Modifier.weight(1f)) {
-                        items(plan.items) { c ->
-                            Heading(c.choice.id)
-                            if (c.choice.category.endsWith("apps"))
-                                Detail(
-                                    "Version ${c.versionName ?: "unknown"}  •  Code ${c.version ?: "unknown"}"
-                                )
-                            if (c.directories.isNotEmpty())
-                                Detail("${c.directories.size} directories, including empty folders")
-                            c.parts.forEach { Detail("${it.path}  •  ${it.size} bytes") }
-                        }
+                        items(plan.items) { c -> ReviewItem(c, badges[c.choice.id]) }
                     }
-                    Row {
-                        OutlinedButton({ review = null }, enabled = !busy) { Text("Back") }
-                        Button(
-                            {
-                                runTask {
-                                    result = flow.execute(destination!!, plan) { events.value = it }
-                                }
-                            },
-                            enabled = !busy,
-                        ) {
-                            Text("Confirm and back up")
-                        }
-                    }
-                }
-                if (busy) {
-                    Detail(
-                        progress?.let {
-                            "${it.phase} • ${it.item} • ${it.bytes} / ${it.total} bytes"
-                        } ?: "Reading device…"
-                    )
-                    val status = progress
-                    if (status == null || status.total == 0L)
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                    else {
-                        LinearProgressIndicator(
-                            progress = { status.bytes.toFloat() / status.total },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Detail(
-                            listOfNotNull(
-                                    "${status.completed}/${status.count} files",
-                                    "${status.elapsedSeconds}s elapsed",
-                                    status.speed?.let { "$it bytes/s" },
-                                    status.itemEtaSeconds?.let { "$it s remaining in file" },
-                                )
-                                .joinToString("  •  ")
-                        )
-                    }
-                    TextButton({ job?.cancel() }) { Text("Cancel operation") }
                 }
                 if (message.isNotBlank()) Notice(message)
             }
-        }
-    }
+        },
+        {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp)) {
+                if (executing) {
+                    OperationBar(progress) { job?.cancel() }
+                } else {
+                    val step =
+                        when {
+                            result != null -> 4
+                            review != null -> 2
+                            else -> 1
+                        }
+                    val completed = if (result != null) 4 else step - 1
+                    Text(
+                        "Step $step of 4  •  " +
+                            when (step) {
+                                1 -> "Select items and destination"
+                                2 -> "Review backup"
+                                else -> "Results"
+                            }
+                    )
+                    Row(
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Detail("$completed completed  •  ${4-completed} remaining")
+                        }
+                        if (busy) {
+                            Detail("Reading device…")
+                            TextButton({ job?.cancel() }) { Text("Cancel operation") }
+                        } else if (result != null) Button(close) { Text("Finish") }
+                        else {
+                            TextButton(close) { Text("Cancel") }
+                            OutlinedButton({ review = null }, enabled = review != null) {
+                                Text("Back")
+                            }
+                            if (review == null) {
+                                Button(
+                                    {
+                                        runTask {
+                                            val plan = flow.review(selected)
+                                            badges = flow.badges(plan)
+                                            review = plan
+                                        }
+                                    },
+                                    enabled = !busy && selected.isNotEmpty() && destination != null,
+                                ) {
+                                    Text("Review ${selected.size} selected items")
+                                }
+                            } else
+                                Button({
+                                    val plan = review!!
+                                    executing = true
+                                    runTask {
+                                        try {
+                                            result =
+                                                flow.execute(destination!!, plan) {
+                                                    events.value = it
+                                                }
+                                        } finally {
+                                            executing = false
+                                        }
+                                    }
+                                }) {
+                                    Text("Confirm and back up")
+                                }
+                        }
+                    }
+                }
+            }
+        },
+        executing,
+    )
 }

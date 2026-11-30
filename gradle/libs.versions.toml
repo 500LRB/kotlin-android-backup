@@ -6,8 +6,10 @@ coroutines = "1.8.1"
 junit = "4.13.2"
 serialization = "1.7.3"
 apksig = "8.7.3"
+apkParser = "2.6.10"
 
 [libraries]
+apkParser = { module = "net.dongliu:apk-parser", version.ref = "apkParser" }
 apksig = { module = "com.android.tools.build:apksig", version.ref = "apksig" }
 json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 coroutines = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }

@@ -26,6 +26,8 @@ data class TransferStatus(
     val elapsedSeconds: Long,
     val speed: Long? = null,
     val itemEtaSeconds: Long? = null,
+    val itemBytes: Long? = null,
+    val itemSize: Long? = null,
 )
 
 private fun MessageDigest.hex() = digest().joinToString("") { "%02x".format(it) }
@@ -215,6 +217,8 @@ class DirectoryBackup {
                             bytes: Long,
                             speed: Long? = null,
                             eta: Long? = null,
+                            itemBytes: Long? = null,
+                            itemSize: Long? = null,
                         ) {
                             progress(
                                 TransferStatus(
@@ -227,6 +231,8 @@ class DirectoryBackup {
                                     (System.nanoTime() - started) / 1_000_000_000,
                                     speed,
                                     eta,
+                                    itemBytes,
+                                    itemSize,
                                 )
                             )
                         }
@@ -273,6 +279,7 @@ class DirectoryBackup {
                                                     done + n,
                                                     rate,
                                                     rate?.let { (p.size - n) / it },
+                                                    n, p.size,
                                                 )
                                             }
                                             report("Verifying transfer", p.path, done + p.size)
@@ -297,6 +304,7 @@ class DirectoryBackup {
                                     } catch (_: UnsupportedOperationException) {
                                         Files.copy(saved, file)
                                     }
+                                    report("Verifying snapshot", p.path, done + p.size)
                                     require(verified(file, p)) {
                                         "Final verification failed for ${p.path}"
                                     }

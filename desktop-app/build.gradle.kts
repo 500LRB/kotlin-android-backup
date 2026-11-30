@@ -10,6 +10,7 @@ dependencies {
     implementation(project(":foundation"))
     implementation(compose.desktop.currentOs)
     implementation(libs.material3)
+    implementation(libs.apkParser)
     implementation(libs.coroutines)
     testImplementation(libs.junit)
     testImplementation(compose.desktop.uiTestJUnit4)

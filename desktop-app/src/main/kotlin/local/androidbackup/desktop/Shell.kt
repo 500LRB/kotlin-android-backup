@@ -28,7 +28,7 @@ private val dark = darkColorScheme(primary = Color(0xff8bd7c7), onPrimary = Colo
     onSurface = Color(0xffe1eae5), onSurfaceVariant = Color(0xffb4c7be), outlineVariant = Color(0xff3a4a44))
 
 @Composable
-fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, newBackup: (() -> Unit)?, browse: () -> String?) {
+fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, browse: () -> String?, backupBody: @Composable () -> Unit, backupBar: (@Composable () -> Unit)?) {
     val darkMode = when (s.prefs.theme) { Theme.System -> isSystemInDarkTheme(); Theme.Dark -> true; Theme.Light -> false }
     MaterialTheme(colorScheme = if (darkMode) dark else light, typography = desktopTypography) {
         Surface(Modifier.fillMaxSize()) {
@@ -44,9 +44,8 @@ fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, newBackup: (() -> Unit
                             Text(Product.name, fontWeight = FontWeight.SemiBold)
                         }
                         Spacer(Modifier.height(32.dp))
-                        listOf(Page.OVERVIEW, Page.DEVICES, Page.WIRELESS).forEach { Nav(it, s.page, send) }
+                        listOf(Page.OVERVIEW, Page.BACKUP, Page.DEVICES, Page.WIRELESS).forEach { Nav(it, s.page, send) }
                         if (s.selected != null) Nav(Page.INFO, s.page, send)
-                        if (newBackup != null) TextButton(newBackup) { Text("New backup") }
                         Spacer(Modifier.weight(1f))
                         Nav(Page.SETTINGS, s.page, send)
                         Nav(Page.ABOUT, s.page, send)
@@ -61,13 +60,14 @@ fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, newBackup: (() -> Unit
                             Page.DEVICES -> DeviceList(s, send)
                             Page.SETTINGS -> Settings(s, send, browse)
                             Page.WIRELESS -> Wireless(s, send)
+                            Page.BACKUP -> backupBody()
                             Page.INFO -> Information(s, send)
                             Page.ABOUT -> Text("${Product.name} is a local desktop utility for inspecting authorized Android devices.\n\nVersion 0.1.0  •  Apache License 2.0\n\nThis foundation build supports ADB connectivity and read-only inspection. Directory backup is available after device inspection. Restore is planned.")
                         }
                     }
                 }
                 HorizontalDivider()
-                StatusBar(s, send)
+                if (backupBar != null) backupBar() else StatusBar(s, send)
             }
         }
     }
@@ -99,6 +99,7 @@ private fun Glyph(page: Page) {
             CornerRadius(1.4f*u), style = Stroke(1.5f*u))
         when (page) {
             Page.OVERVIEW -> { rect(2,2,6,6); rect(12,2,6,6); rect(2,12,6,6); rect(12,12,6,6) }
+            Page.BACKUP -> { rect(2,5,16,13); line(6,2,14,2); line(7,10,13,10) }
             Page.DEVICES -> { rect(5,1,10,18); line(9,16,11,16) }
             Page.WIRELESS -> { listOf(8f,5f).forEach { r -> drawArc(color, 220f, 100f, false,
                 Offset((10-r)*u,(15-r)*u), Size(2*r*u,2*r*u), style = Stroke(1.7f*u)) }; drawCircle(color,1.5f*u,Offset(10*u,15*u)) }
@@ -124,6 +125,10 @@ internal fun Panel(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 private fun Overview(s: ScreenState, send: (Action) -> Unit) {
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button({ send(Action.Navigate(Page.BACKUP)) }) { Text("New backup") }
+            OutlinedButton({}, enabled = false) { Text("Restore") }
+        }
         Panel {
             Heading("Android Debug Bridge")
             Text(s.installation?.let { "ADB ${it.version}" } ?: if (s.searching) "Searching for ADB…" else "Setup required",
