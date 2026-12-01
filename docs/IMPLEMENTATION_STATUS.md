@@ -1,5 +1,11 @@
 # Implementation status
 
+## 2026-12-01 · Restore selection and device setup
+
+Restore shares Backup’s category headers, selection controls and APK presentation. Imported items retain their manifest category and version. Expand categories to select individual items, use category checkboxes, filter by name or path and sort by name, identifier, size or version. Reviews show the existing compatibility results and conflict decisions. The folder selection, APK fallback artwork and existing verification rules apply to version 1 snapshots.
+
+Validated ADB opens Connected devices directly. Successful inspection completes setup, shows Device ready when the profile is verified and returns to Backup or Restore when setup began there. Settings persists Experimental legacy Android support, off by default. It adds fallbacks for explicit current-user reports, CPU ABI properties and canonical paths on known Android 6.0 or earlier devices. Versions before 6.0 support experimental inspection only. Directory operations still require device authorization, a verified profile, scoped provider commands and full integrity checks. Older physical devices remain untested. All 48 Linux tests passed. Compose fixtures cover category selection, snapshot app metadata and the device-ready status bar. Simulated ADB tests cover version gates and ambiguous or changed legacy profiles.
+
 ## 2026-12-01 · Device reboot controls
 
 Overview offers confirmed reboot requests for the selected, inspected device. Download mode requires a Samsung manufacturer report. Bootloader/Fastboot is offered for identified non-Samsung devices. Fastbootd additionally requires Android 10 or newer and reported dynamic partitions. These properties are compatibility signals. The device firmware determines whether the requested mode is entered. Reboot controls are disabled during device setup, wireless operations, backup and restore. ADB rechecks the selected transport before sending the request.

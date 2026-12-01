@@ -11,7 +11,7 @@ object Product {
 }
 
 enum class Theme { System, Light, Dark }
-data class Preferences(val theme: Theme = Theme.System, val adbPath: String = "", val attemptWithoutRoot: Boolean = true)
+data class Preferences(val theme: Theme = Theme.System, val adbPath: String = "", val attemptWithoutRoot: Boolean = true, val experimentalLegacy: Boolean = false)
 
 class PreferenceFile(private val file: Path) {
     fun load(): Preferences {
@@ -19,7 +19,8 @@ class PreferenceFile(private val file: Path) {
         val data = Properties()
         Files.newInputStream(file).use(data::load)
         return Preferences(Theme.entries.find { it.name == data.getProperty("theme") } ?: Theme.System,
-            data.getProperty("adbPath", ""), data.getProperty("attemptWithoutRoot")?.toBooleanStrictOrNull() ?: true)
+            data.getProperty("adbPath", ""), data.getProperty("attemptWithoutRoot")?.toBooleanStrictOrNull() ?: true,
+            data.getProperty("experimentalLegacy")?.toBooleanStrictOrNull() ?: false)
     }
 
     fun save(prefs: Preferences) {
@@ -30,6 +31,7 @@ class PreferenceFile(private val file: Path) {
                 setProperty("theme", prefs.theme.name)
                 setProperty("adbPath", prefs.adbPath)
                 setProperty("attemptWithoutRoot", prefs.attemptWithoutRoot.toString())
+                setProperty("experimentalLegacy", prefs.experimentalLegacy.toString())
             }
             Files.newOutputStream(tmp).use { data.store(it, null) }
             try {

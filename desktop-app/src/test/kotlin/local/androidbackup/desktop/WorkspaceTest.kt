@@ -20,11 +20,11 @@ class WorkspaceTest {
         val stopped = CompletableDeferred<Unit>()
         var suspendInspection = true
         override suspend fun devices() = inventory
-        override suspend fun inspect(target: DeviceSession, checkExistingRoot: Boolean, progress: (ProbeProgress) -> Unit): Inspection {
+        override suspend fun inspect(target: DeviceSession, checkExistingRoot: Boolean, experimentalLegacy: Boolean, progress: (ProbeProgress) -> Unit): Inspection {
             progress(ProbeProgress("Testing", 0, 1))
             started.complete(target)
             if (suspendInspection) try { awaitCancellation() } finally { stopped.complete(Unit) }
-            return Inspection(target, emptyMap(), RootState.UNKNOWN, null, emptyList())
+            return Inspection(target, mapOf("Current user" to "0", "API level" to "23"), RootState.UNKNOWN, null, emptyList())
         }
         override suspend fun connect(endpoint: String) = error("unexpected connection")
         override suspend fun pair(endpoint: String, code: String) = error("unexpected pairing")
@@ -45,8 +45,8 @@ class WorkspaceTest {
     }
 
     @Test fun reconnectNeverRetargetsAndCancelsInFlightInspection() = scenario { model, bridge ->
-        model.dispatch(Action.Start)
-        model.dispatch(Action.Next)
+        model.dispatch(Action.Start())
+        assertEquals(Page.DEVICES, model.state.value.page)
         model.dispatch(Action.Choose(second))
         model.dispatch(Action.RootConsent(true))
         model.dispatch(Action.Next)
@@ -79,6 +79,19 @@ class WorkspaceTest {
         assertNull(model.state.value.stage)
     }
 
+    @Test fun successfulInspectionReturnsToEitherWorkflowAutomatically() = scenario { model, bridge ->
+        bridge.suspendInspection = false
+        for (page in listOf(Page.BACKUP, Page.RESTORE)) {
+            model.dispatch(Action.Start(returnTo = page))
+            assertEquals(Page.DEVICES, model.state.value.page)
+            model.dispatch(Action.Choose(first))
+            model.dispatch(Action.Next)
+            val ready = model.state.first { it.stage == null && it.info != null }
+            assertEquals(page, ready.page)
+            assertTrue(ready.notice.orEmpty().startsWith("Device ready"))
+        }
+    }
+
     @Test fun anInvalidCustomExecutableClearsPreviousState() = runBlocking {
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         val bridge = Bridge(Inventory(listOf(first)))
@@ -95,6 +108,9 @@ class WorkspaceTest {
                 assertNull(s.selected)
                 assertNull(s.installation)
                 assertNull(s.inventory)
+                model.dispatch(Action.Start())
+                assertEquals(Page.SETTINGS, model.state.value.page)
+                assertEquals(Stage.TOOLS, model.state.value.stage)
             }
         } finally { scope.cancel() }
     }
@@ -103,7 +119,7 @@ class WorkspaceTest {
         val path = files.root.toPath().resolve("app/settings.properties")
         val file = PreferenceFile(path)
         assertEquals(Preferences(), file.load())
-        val prefs = Preferences(Theme.Dark, "custom path/设备/adb", false)
+        val prefs = Preferences(Theme.Dark, "custom path/设备/adb", false, experimentalLegacy = true)
         file.save(prefs)
         assertEquals(prefs, PreferenceFile(path).load())
         file.save(Preferences())

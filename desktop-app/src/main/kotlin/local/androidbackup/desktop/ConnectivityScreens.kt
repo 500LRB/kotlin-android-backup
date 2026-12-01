@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 import local.androidbackup.core.*
 
 @Composable
-internal fun Settings(s: ScreenState, send: (Action) -> Unit, browse: () -> String?) {
+internal fun Settings(s: ScreenState, send: (Action) -> Unit, browse: () -> String?, transferBusy: Boolean) {
     var path by remember(s.prefs.adbPath) { mutableStateOf(s.prefs.adbPath) }
     val uriHandler = LocalUriHandler.current
     var showUrl by remember { mutableStateOf(false) }
@@ -55,6 +55,12 @@ internal fun Settings(s: ScreenState, send: (Action) -> Unit, browse: () -> Stri
             Heading("Provider preferences")
             Toggle("Attempt without root by default", s.prefs.attemptWithoutRoot) { send(Action.DefaultFallback(it)) }
             Detail("Applies when a device is selected. Each feature can use only its implemented providers.")
+        }
+        Panel {
+            Heading("Advanced compatibility")
+            SelectionToggle("Experimental legacy Android support", "Experimental legacy Android support",
+                s.prefs.experimentalLegacy, !transferBusy && !s.rebooting) { send(Action.ExperimentalLegacy(it)) }
+            Detail("For Android 6.0 and earlier. Uses legacy metadata and profile queries when needed. On earlier versions only inspection is available. Device compatibility is untested.")
         }
     }
 }

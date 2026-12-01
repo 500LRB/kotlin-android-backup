@@ -65,7 +65,7 @@ fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, browse: () -> String?,
                         when (s.page) {
                             Page.OVERVIEW -> Overview(s, send, transferBusy)
                             Page.DEVICES -> DeviceList(s, send)
-                            Page.SETTINGS -> Settings(s, send, browse)
+                            Page.SETTINGS -> Settings(s, send, browse, transferBusy)
                             Page.WIRELESS -> Wireless(s, send)
                             Page.BACKUP, Page.RESTORE -> backupBody()
                             Page.INFO -> Information(s, send)
@@ -158,7 +158,7 @@ private fun Overview(s: ScreenState, send: (Action) -> Unit, transferBusy: Boole
             Detail(s.listError ?: s.inventory?.let { "${it.devices.count { d -> d.mode == DeviceMode.AUTHORIZED }} authorized for debugging" }
                 ?: "An active ADB server is required to list devices.")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button({ send(Action.Start) }) { Text("Set up a device") }
+                Button({ send(Action.Start()) }) { Text("Set up a device") }
                 TextButton({ send(Action.Navigate(Page.WIRELESS)) }) { Text("Wireless debugging") }
             }
         }
@@ -188,7 +188,7 @@ private fun StatusBar(s: ScreenState, send: (Action) -> Unit) {
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.weight(1f)) {
             Text(stage?.let { "Device setup  •  Step ${it.ordinal + 1} of ${Stage.entries.size}  •  ${it.title}" }
-                ?: (s.selected?.let { "Selected device  •  ${it.serial}" } ?: "No device selected"),
+                ?: (s.selected?.let { "${if (s.info?.canUseDirectoryWorkflows() == true) "Device ready" else "Selected device"}  •  ${it.serial}" } ?: "No device selected"),
                 style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (stage != null) WizardSteps(Stage.entries.map { it.title }, stage.ordinal)
             val progress = s.progress
@@ -196,19 +196,19 @@ private fun StatusBar(s: ScreenState, send: (Action) -> Unit) {
                 Detail("${progress.phase}  •  ${progress.completed}/${progress.total} checks")
                 LinearProgressIndicator(progress = { progress.completed.toFloat()/progress.total }, modifier = Modifier.width(200.dp))
             } else if (stage != null) {
-                val completed = if (stage == Stage.INSPECT && s.info != null) Stage.entries.size else stage.ordinal
+                val completed = stage.ordinal
                 Detail("$completed completed  •  ${Stage.entries.size - completed} remaining")
             } else Detail(s.installation?.let { "ADB ${it.version}" } ?: if (s.searching) "Checking ADB…" else "ADB setup required")
         }
         if (stage != null) {
             if (s.page != stage.page) TextButton({ send(Action.Navigate(stage.page)) }) { Text("Return to setup") }
             TextButton({ send(Action.Cancel) }) { Text("Cancel") }
-            OutlinedButton({ send(Action.Back) }, enabled = stage != Stage.TOOLS) { Text("Back") }
-            Button({ send(Action.Next) }, enabled = s.page == stage.page && when (stage) {
+            OutlinedButton({ send(Action.Back) }, enabled = stage == Stage.INSPECT) { Text("Back") }
+            if (stage != Stage.INSPECT) Button({ send(Action.Next) }, enabled = s.page == stage.page && when (stage) {
                 Stage.TOOLS -> s.installation != null
-                Stage.DEVICE -> s.selected != null
-                Stage.INSPECT -> s.info != null && s.progress == null
-            }) { Text(when (stage) { Stage.TOOLS -> "Next"; Stage.DEVICE -> "Inspect"; Stage.INSPECT -> "Finish" }) }
+                Stage.DEVICE -> s.selected?.let { s.inventory?.contains(it) } == true
+                Stage.INSPECT -> false
+            }) { Text(when (stage) { Stage.TOOLS -> "Next"; Stage.DEVICE -> "Inspect"; Stage.INSPECT -> "Inspect" }) }
         }
     }
 }

@@ -7,7 +7,7 @@ import local.androidbackup.core.*
 
 interface DeviceBridge {
     suspend fun devices(): Inventory
-    suspend fun inspect(target: DeviceSession, checkExistingRoot: Boolean, progress: (ProbeProgress) -> Unit): Inspection
+    suspend fun inspect(target: DeviceSession, checkExistingRoot: Boolean, experimentalLegacy: Boolean = false, progress: (ProbeProgress) -> Unit): Inspection
     suspend fun pair(endpoint: String, code: String)
     suspend fun connect(endpoint: String)
     suspend fun discoverWireless(): List<String>
@@ -76,7 +76,7 @@ class AndroidBridge(private val installation: Installation, private val runner: 
         command(target, listOfNotNull("reboot", mode.argument), timeout = 15_000).checked()
     }
 
-    override suspend fun inspect(target: DeviceSession, checkExistingRoot: Boolean, progress: (ProbeProgress) -> Unit): Inspection {
+    override suspend fun inspect(target: DeviceSession, checkExistingRoot: Boolean, experimentalLegacy: Boolean, progress: (ProbeProgress) -> Unit): Inspection {
         val total = 6
         val warnings = mutableListOf<String>()
         val fields = linkedMapOf<String, String?>()
@@ -89,7 +89,7 @@ class AndroidBridge(private val installation: Installation, private val runner: 
             return value
         }
         fun clean(value: String?) = value?.takeIf { it.length <= 512 && it.none(Char::isISOControl) }
-        suspend fun currentUser() = optional("Current user", "am", "get-current-user")?.toIntOrNull()?.takeIf { it >= 0 }
+
 
         step("Checking selected connection", 0)
         validate(target)
@@ -99,12 +99,25 @@ class AndroidBridge(private val installation: Installation, private val runner: 
             "Security patch" to "ro.build.version.security_patch", "CPU ABIs" to "ro.product.cpu.abilist",
             "Build fingerprint" to "ro.build.fingerprint")
         for ((label, key) in properties) fields[label] = clean(optional(label, "getprop", key))
+        val api = fields["API level"]?.toIntOrNull()
+        if (api != null && api < 23 && !experimentalLegacy)
+            throw AdbFailure("Android versions earlier than 6.0 require experimental legacy support in Settings.")
+        val legacy = api.allowsLegacyQueries(experimentalLegacy)
+        if (legacy && fields["CPU ABIs"] == null) {
+            fields["CPU ABIs"] = listOf("ro.product.cpu.abi", "ro.product.cpu.abi2")
+                .mapNotNull { clean(optional("Legacy CPU ABI", "getprop", it)) }
+                .distinct().joinToString(", ").ifBlank { null }
+        }
+        if (legacy && fields["Android"] == null && api == 23) fields["Android"] = "6.0 (API 23)"
+        if (legacy && (api ?: 23) < 23) warnings += "Experimental inspection only. Directory backup and restore are unavailable before Android 6.0."
+        suspend fun currentUser() = readCurrentUser(legacy) { args -> shell(*args.toTypedArray()) }
         val dynamic = shell("getprop", "ro.boot.dynamic_partitions")
         fields["Dynamic partitions"] = dynamic.out.trim().takeIf { dynamic.exit == 0 && it in setOf("true", "false") }
         fields["Kernel"] = clean(optional("Kernel", "uname", "-r"))
         step("Reading users and package inventory", 2)
         val user = currentUser()
         fields["Current user"] = user?.toString()
+        if (user == null) warnings += "Current Android user could not be verified."
         fields["Visible user IDs"] = optional("User list", "pm", "list", "users")?.let {
             Regex("""UserInfo\{(\d+):""").findAll(it).map { m -> m.groupValues[1] }.distinct().joinToString(", ").ifEmpty { null }
         }

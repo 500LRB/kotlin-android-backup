@@ -1,15 +1,21 @@
 package local.androidbackup.desktop
 
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import java.nio.file.Files
 import java.nio.file.Path
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import local.androidbackup.adb.*
 import local.androidbackup.backup.*
 import local.androidbackup.core.*
-import local.androidbackup.restore.RestoreEngine
+import local.androidbackup.restore.*
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -18,6 +24,66 @@ import org.junit.rules.TemporaryFolder
 class RestoreFlowTest {
     @get:Rule val ui = createComposeRule()
     @get:Rule val temp = TemporaryFolder()
+
+    @Test
+    fun restoreSelectorShowsAppMetadataAndKeepsBulkSelectionAcrossFilters() {
+        val localApk = temp.root.toPath().resolve("fixture.apk")
+        javaClass.getResourceAsStream("/field-notes.apk")!!.use { Files.copy(it, localApk) }
+        val app =
+            RestoreItem(
+                "example.notes",
+                Kind.APK,
+                listOf(
+                    Payload(
+                        localApk,
+                        Part("/data/app/base.apk", Files.size(localApk), ""),
+                        listOf("fixture"),
+                    )
+                ),
+                version = 12,
+                category = "User apps",
+                versionName = "1.2",
+            )
+        val other = RestoreItem("example.other", Kind.APK, category = "User apps")
+        val folder = RestoreItem("Documents/empty", Kind.DIRECTORY, category = "Documents")
+        val snapshot = Snapshot(UUID.randomUUID(), 0, listOf(app, other, folder))
+        val selection = RestoreSelection()
+        ui.setContent {
+            DesktopScreen(
+                ScreenState(Preferences(), page = Page.RESTORE),
+                {},
+                { null },
+                { selection.Content(snapshot, emptyMap(), true, Modifier.fillMaxSize()) },
+                null,
+            )
+        }
+        ui.waitUntil(10000) {
+            ui.onAllNodesWithContentDescription("Field Notes app icon")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        ui.onNodeWithText("Version 1.2  •  Code 12").assertExists()
+        ui.onNodeWithContentDescription("Select example.notes").performClick()
+        val bulk = ui.onNodeWithContentDescription("Select all User apps")
+        bulk.assert(
+            SemanticsMatcher.expectValue(
+                SemanticsProperties.ToggleableState,
+                ToggleableState.Indeterminate,
+            )
+        )
+        ui.onNodeWithText("−  User apps").performClick()
+        ui.onNodeWithText("+  User apps").performClick()
+        ui.onNodeWithContentDescription("Select example.notes").assertIsOn()
+        val search = ui.onNodeWithText("Search apps or files")
+        search.performTextInput("Field Notes")
+        ui.onNodeWithContentDescription("Select example.other").assertDoesNotExist()
+        bulk.performClick()
+        ui.runOnIdle { assertEquals(setOf(app.id, other.id), selection.selected) }
+        search.performTextClearance()
+        ui.onNodeWithText("Sort by Name").performClick()
+        ui.onNodeWithText("Version", substring = false).performClick()
+        ui.onNodeWithText("Sort by Version").assertExists()
+    }
 
     @Test
     fun overviewToVerifiedDirectoryRequiresConfirmation() {

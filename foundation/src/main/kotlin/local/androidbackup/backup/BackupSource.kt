@@ -3,6 +3,8 @@ package local.androidbackup.backup
 import java.nio.file.Path
 import local.androidbackup.adb.*
 import local.androidbackup.core.DeviceSession
+import local.androidbackup.device.readCurrentUser
+import local.androidbackup.device.resolveDevicePath
 
 data class Choice(val id: String, val category: String, val directory: Boolean = false)
 
@@ -42,6 +44,7 @@ class BackupSource(
     val user: Int,
     private val installation: Installation,
     private val runner: CommandRunner,
+    private val experimentalLegacyProfile: Boolean = false,
 ) {
     init {
         require(user >= 0)
@@ -54,6 +57,11 @@ class BackupSource(
 
     private suspend fun shell(vararg args: String) = host(prefix + "shell" + args)
 
+    private suspend fun canonical(quotedPath: String) =
+        resolveDevicePath(quotedPath, experimentalLegacyProfile) { args ->
+            runner.execute(Command(installation.path, prefix + "shell" + args))
+        }
+
     private val root = "/storage/emulated/$user"
     val folders = listOf("DCIM", "Pictures", "Movies", "Music", "Download", "Documents")
 
@@ -61,7 +69,9 @@ class BackupSource(
         if (
             !parseInventory(host(listOf("devices", "-l"))).contains(session) ||
                 host(prefix + "get-serialno") != session.serial ||
-                shell("am", "get-current-user") != user.toString()
+                readCurrentUser(experimentalLegacyProfile) { args ->
+                    runner.execute(Command(installation.path, prefix + "shell" + args))
+                } != user
         )
             throw SessionLost()
     }
@@ -93,8 +103,7 @@ class BackupSource(
     private suspend fun sharedEntries(dir: String, category: String): List<Choice> {
         val entries = mutableListOf<Choice>()
         val q = quote(dir)
-        if (shell("realpath", q) != dir)
-            throw AdbFailure("Selected folder is unavailable or is a link.")
+        if (canonical(q) != dir) throw AdbFailure("Selected folder is unavailable or is a link.")
         for (kind in listOf("d", "f")) {
             val args = listOf("shell", "find", q, "-type", kind, "-print0")
             val reply = runner.execute(Command(installation.path, prefix + args))
@@ -188,7 +197,7 @@ class BackupSource(
                         path.none(Char::isISOControl)
                 )
                 val q = quote(path)
-                if (shell("realpath", q) != path)
+                if (canonical(q) != path)
                     throw AdbFailure("Source is a link or cannot be resolved: $path")
                 shell("test", "-f", q)
                 val stat = shell("stat", "-c", "'%s %Y'", q).split(" ")

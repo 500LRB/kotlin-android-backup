@@ -27,6 +27,10 @@ data class ScreenState(
     val wirelessBusy: Boolean = false, val wirelessMessage: String? = null, val services: List<String> = emptyList()
 )
 
+internal fun Inspection.canUseDirectoryWorkflows(): Boolean =
+    fields["Current user"]?.toIntOrNull()?.let { it >= 0 } == true &&
+        fields["API level"]?.toIntOrNull()?.let { it >= 23 } != false
+
 internal fun ScreenState.canReboot(target: DeviceSession, mode: RebootMode): Boolean =
     !rebooting && !wirelessBusy && !searching && stage == null && progress == null && selected == target &&
         inventory?.contains(target) == true && info?.let { it.target == target && mode.unavailableReason(it) == null } == true
@@ -43,7 +47,8 @@ sealed interface Action {
     class Pair(val endpoint: String, val code: String) : Action
     data class Connect(val endpoint: String) : Action
     data object Mdns : Action
-    data object Start : Action
+    data class Start(val returnTo: Page? = null) : Action
+    data class ExperimentalLegacy(val enabled: Boolean) : Action
     data object Refresh : Action
     data object Back : Action
     data object Next : Action
@@ -63,6 +68,7 @@ class Workspace(
     private var bridge: DeviceBridge? = null
     private var monitor: Job? = null
     private var inspection: Job? = null
+    private var setupDestination: Page? = null
     private var wireless: Job? = null
     private val refresh = Channel<Unit>(Channel.CONFLATED)
     private val saves = Channel<Preferences>(Channel.CONFLATED)
@@ -108,19 +114,33 @@ class Workspace(
                 if (found.isEmpty()) "No wireless debugging services advertised." else "${found.size} advertised service(s)."
             }
             Action.Refresh -> if (bridge == null) configure(s.prefs.adbPath) else refresh.trySend(Unit)
-            Action.Start -> go(Stage.TOOLS)
+            is Action.Start -> {
+                setupDestination = action.returnTo
+                inspection?.cancel()
+                mutable.value = s.copy(progress = null, notice = null)
+                go(if (s.installation != null || s.searching) Stage.DEVICE else Stage.TOOLS)
+            }
+            is Action.ExperimentalLegacy -> {
+                if (transferBusy || s.prefs.experimentalLegacy == action.enabled) return
+                preferences(s.prefs.copy(experimentalLegacy = action.enabled))
+                inspection?.cancel()
+                mutable.value = s.copy(info = null, progress = null,
+                    stage = if (s.stage == Stage.INSPECT) Stage.DEVICE else s.stage,
+                    notice = if (s.selected != null) "Inspect the device again to apply compatibility settings." else s.notice)
+            }
             Action.Next -> when (s.stage) {
                 Stage.TOOLS -> if (s.installation != null) go(Stage.DEVICE)
-                Stage.DEVICE -> if (s.selected != null) { go(Stage.INSPECT); inspect() }
-                Stage.INSPECT -> if (s.info != null && s.progress == null) mutable.value = s.copy(stage = null)
+                Stage.DEVICE -> if (s.selected?.let { s.inventory?.contains(it) } == true) { go(Stage.INSPECT); inspect() }
+                Stage.INSPECT -> Unit
                 null -> Unit
             }
             Action.Back -> when (s.stage) {
                 Stage.INSPECT -> { inspection?.cancel(); mutable.value = s.copy(progress = null); go(Stage.DEVICE) }
-                Stage.DEVICE -> go(Stage.TOOLS)
+                Stage.DEVICE -> if (s.installation == null) go(Stage.TOOLS)
                 else -> Unit
             }
             Action.Cancel -> {
+                setupDestination = null
                 inspection?.cancel()
                 mutable.value = s.copy(stage = null, page = Page.OVERVIEW, selected = null, info = null,
                     progress = null, consent = false, notice = "Device setup cancelled.")
@@ -143,7 +163,10 @@ class Workspace(
         mutable.value = ScreenState(s.prefs, page = stage?.page ?: s.page, stage = stage, notice = s.notice)
         monitor = scope.launch {
             val installation = try { locate(path) } catch (failure: AdbFailure) {
-                mutable.value = s.copy(searching = false, discoveryError = failure.message)
+                mutable.value = if (s.stage == Stage.DEVICE)
+                    s.copy(searching = false, discoveryError = failure.message, stage = Stage.TOOLS,
+                        page = if (s.page == Page.DEVICES) Page.SETTINGS else s.page)
+                else s.copy(searching = false, discoveryError = failure.message)
                 return@launch
             }
             val client = bridgeFor(installation)
@@ -180,8 +203,15 @@ class Workspace(
         mutable.value = s.copy(info = null, notice = null, consent = false)
         inspection = scope.launch {
             try {
-                val info = client.inspect(target, consent) { mutable.value = s.copy(progress = it) }
-                mutable.value = s.copy(info = info, progress = null)
+                val info = client.inspect(target, consent, s.prefs.experimentalLegacy) { mutable.value = s.copy(progress = it) }
+                val backupReady = info.canUseDirectoryWorkflows()
+                val next = setupDestination?.takeIf { backupReady }
+                setupDestination = null
+                mutable.value = s.copy(info = info, progress = null, stage = null,
+                    page = next ?: s.page, notice = when {
+                        backupReady -> "Device ready • ${target.serial}"
+                        else -> "Device inspected • Directory backup and restore are unavailable on this connection."
+                    })
             } catch (_: SessionLost) {
                 invalidate()
                 refresh.trySend(Unit)

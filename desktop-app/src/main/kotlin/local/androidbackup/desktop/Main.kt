@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import local.androidbackup.adb.*
 import local.androidbackup.device.AndroidBridge
+import local.androidbackup.device.allowsLegacyQueries
 import java.awt.Dimension
 import java.awt.FileDialog
 import java.nio.file.Path
@@ -36,15 +37,7 @@ fun main() {
             val inspected = screen.info
             val installation = screen.installation
             val user = inspected?.fields?.get("Current user")?.toIntOrNull()
-            var resumePage by remember { mutableStateOf<Page?>(null) }
-            val send: (Action) -> Unit = { action ->
-                workspace.dispatch(action)
-                if (action == Action.Cancel) resumePage = null
-                if (resumePage != null && action == Action.Next && screen.stage == Stage.INSPECT && user != null) {
-                    workspace.dispatch(Action.Navigate(requireNotNull(resumePage)))
-                    resumePage = null
-                }
-            }
+            val send: (Action) -> Unit = { workspace.dispatch(it) }
             key(inspected, installation) {
                 var backupStarted by remember { mutableStateOf(false) }
                 val browse = {
@@ -59,15 +52,16 @@ fun main() {
                     if (chooser.showOpenDialog(window) == javax.swing.JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null
                 }
                 LaunchedEffect(screen.page) { if (screen.page == Page.BACKUP) backupStarted = true }
-                if (inspected != null && user != null && installation != null) {
-                    val engine = remember { local.androidbackup.restore.RestoreEngine(inspected, user, installation, runner) }
+                if (inspected != null && inspected.canUseDirectoryWorkflows() && user != null && installation != null) {
+                    val legacy = inspected.fields["API level"]?.toIntOrNull().allowsLegacyQueries(screen.prefs.experimentalLegacy)
+                    val engine = remember { local.androidbackup.restore.RestoreEngine(inspected, user, installation, runner, legacy) }
                     val restore = remember { RestoreWizard() }
                     val scope = rememberCoroutineScope()
                     val shell: @Composable (@Composable () -> Unit, (@Composable () -> Unit)?, Boolean, Boolean) -> Unit = { backupBody, backupBar, backingUp, backupBusy ->
                         val restoring = screen.page == Page.RESTORE
                         val transferBusy = backupBusy || restore.busy
                         val dispatch: (Action) -> Unit = { action ->
-                            if (action is Action.Reboot) workspace.dispatch(action, transferBusy) else send(action)
+                            workspace.dispatch(action, transferBusy)
                         }
                         DesktopScreen(screen, dispatch, browse, {
                             if (screen.rebooting) Detail("Wait for the reboot request to finish.")
@@ -82,7 +76,7 @@ fun main() {
                         }, transferBusy)
                     }
                     if (backupStarted) {
-                        val flow = remember { BackupWorkflow(local.androidbackup.backup.BackupSource(inspected.target,user,installation,runner),inspected) }
+                        val flow = remember { BackupWorkflow(local.androidbackup.backup.BackupSource(inspected.target,user,installation,runner,legacy),inspected) }
                         BackupContent(flow, {
                             backupStarted = false
                             send(Action.Navigate(Page.OVERVIEW))
@@ -90,8 +84,13 @@ fun main() {
                     } else shell({}, null, false, false)
                 } else {
                     DesktopScreen(screen, send, browse, {
-                        Detail("Inspect an authorized device to continue.")
-                        androidx.compose.material3.Button({ resumePage = screen.page; send(Action.Start) }) { androidx.compose.material3.Text("Set up a device") }
+                        Detail(when {
+                            inspected?.fields?.get("API level")?.toIntOrNull()?.let { it < 23 } == true ->
+                                "Directory backup and restore require Android 6.0 or newer. Earlier devices support experimental inspection only."
+                            inspected != null -> "Could not verify the current Android profile. Inspect again to continue."
+                            else -> "Inspect an authorized device to continue."
+                        })
+                        androidx.compose.material3.Button({ send(Action.Start(returnTo = screen.page)) }) { androidx.compose.material3.Text("Set up a device") }
                     }, null)
                 }
             }

@@ -4,6 +4,8 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import java.awt.image.BufferedImage
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.util.zip.ZipFile
 import javax.imageio.ImageIO
 import kotlinx.coroutines.CancellationException
@@ -48,27 +50,7 @@ internal class ApkPreviews(private val source: BackupSource) {
         return try {
             source.copyPreview(base, temp)
             if (Files.size(temp) != base.size) return null
-            ZipFile(temp.toFile()).use { zip ->
-                for (name in listOf("AndroidManifest.xml", "resources.arsc")) {
-                    val entry = zip.getEntry(name) ?: continue
-                    if (entry.size !in 0..16_777_216) return null
-                }
-                ApkFile(temp.toFile()).use { apk ->
-                    val name =
-                        apk.apkMeta.label
-                            ?.takeIf { it.isNotBlank() && !it.startsWith("@") }
-                            ?.filterNot(Char::isISOControl)
-                            ?.take(160)
-                            ?.takeIf(String::isNotBlank)
-                    val icon =
-                        try {
-                            readIcon(apk, zip)
-                        } catch (_: Exception) {
-                            null
-                        }
-                    AppBadge(name, icon)
-                }
-            }
+            readApkBadge(temp)
         } finally {
             try {
                 Files.deleteIfExists(temp)
@@ -77,52 +59,74 @@ internal class ApkPreviews(private val source: BackupSource) {
             }
         }
     }
+}
 
-    @Suppress("DEPRECATION")
-    private fun readIcon(apk: ApkFile, zip: ZipFile) =
-        apk.iconPaths
-            .asSequence()
-            .map { it.path }
-            .filter { it.endsWith(".png", true) || it.endsWith(".jpg", true) }
-            .mapNotNull(zip::getEntry)
-            .firstOrNull { it.size in 1..2_097_152 }
-            ?.let { entry ->
-                zip.getInputStream(entry).use { stream ->
-                    ImageIO.createImageInputStream(stream)?.use image@{ input ->
-                        val reader =
-                            ImageIO.getImageReaders(input).asSequence().firstOrNull()
-                                ?: return@image null
+internal fun readApkBadge(file: Path): AppBadge? {
+    if (
+        !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) ||
+            Files.size(file) !in 1..16L * 1024 * 1024
+    )
+        return null
+    return ZipFile(file.toFile()).use { zip ->
+        for (name in listOf("AndroidManifest.xml", "resources.arsc")) {
+            val entry = zip.getEntry(name) ?: continue
+            if (entry.size !in 0..16_777_216) return null
+        }
+        ApkFile(file.toFile()).use { apk ->
+            val name =
+                apk.apkMeta.label
+                    ?.takeIf { it.isNotBlank() && !it.startsWith("@") }
+                    ?.filterNot(Char::isISOControl)
+                    ?.take(160)
+                    ?.takeIf(String::isNotBlank)
+            val icon =
+                try {
+                    readIcon(apk, zip)
+                } catch (_: Exception) {
+                    null
+                }
+            AppBadge(name, icon)
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+private fun readIcon(apk: ApkFile, zip: ZipFile) =
+    apk.iconPaths
+        .asSequence()
+        .map { it.path }
+        .filter { it.endsWith(".png", true) || it.endsWith(".jpg", true) }
+        .mapNotNull(zip::getEntry)
+        .firstOrNull { it.size in 1..2_097_152 }
+        ?.let { entry ->
+            zip.getInputStream(entry).use { stream ->
+                ImageIO.createImageInputStream(stream)?.use image@{ input ->
+                    val reader =
+                        ImageIO.getImageReaders(input).asSequence().firstOrNull()
+                            ?: return@image null
+                    try {
+                        reader.input = input
+                        val width = reader.getWidth(0)
+                        val height = reader.getHeight(0)
+                        if (width !in 1..1024 || height !in 1..1024) return@image null
+                        val image = reader.read(0)
+                        val scale = minOf(1.0, 48.0 / maxOf(width, height))
+                        val thumbnail =
+                            BufferedImage(
+                                (width * scale).toInt().coerceAtLeast(1),
+                                (height * scale).toInt().coerceAtLeast(1),
+                                BufferedImage.TYPE_INT_ARGB,
+                            )
+                        val graphics = thumbnail.createGraphics()
                         try {
-                            reader.input = input
-                            val width = reader.getWidth(0)
-                            val height = reader.getHeight(0)
-                            if (width !in 1..1024 || height !in 1..1024) return@image null
-                            val image = reader.read(0)
-                            val scale = minOf(1.0, 48.0 / maxOf(width, height))
-                            val thumbnail =
-                                BufferedImage(
-                                    (width * scale).toInt().coerceAtLeast(1),
-                                    (height * scale).toInt().coerceAtLeast(1),
-                                    BufferedImage.TYPE_INT_ARGB,
-                                )
-                            val graphics = thumbnail.createGraphics()
-                            try {
-                                graphics.drawImage(
-                                    image,
-                                    0,
-                                    0,
-                                    thumbnail.width,
-                                    thumbnail.height,
-                                    null,
-                                )
-                            } finally {
-                                graphics.dispose()
-                            }
-                            thumbnail.toComposeImageBitmap()
+                            graphics.drawImage(image, 0, 0, thumbnail.width, thumbnail.height, null)
                         } finally {
-                            reader.dispose()
+                            graphics.dispose()
                         }
+                        thumbnail.toComposeImageBitmap()
+                    } finally {
+                        reader.dispose()
                     }
                 }
             }
-}
+        }

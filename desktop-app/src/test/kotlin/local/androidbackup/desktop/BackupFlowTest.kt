@@ -38,37 +38,29 @@ class BackupFlowTest {
     }
 
     @Test
-    fun finishingDeviceSetupRestoresTheNormalStatusBar() {
+    fun inspectionCompletionRestoresTheNormalStatusBar() {
         val session = DeviceSession("fixture", 7)
-        val report = Inspection(session, emptyMap(), RootState.UNKNOWN, null, emptyList())
-        ui.setContent {
-            var screen by remember {
-                mutableStateOf(
-                    ScreenState(
-                        Preferences(Theme.Dark),
-                        page = Page.INFO,
-                        stage = Stage.INSPECT,
-                        selected = session,
-                        info = report,
-                    )
+        val report =
+            Inspection(session, mapOf("Current user" to "0"), RootState.UNKNOWN, null, emptyList())
+        var screen by
+            mutableStateOf(
+                ScreenState(
+                    Preferences(Theme.Dark),
+                    page = Page.INFO,
+                    stage = Stage.INSPECT,
+                    selected = session,
                 )
-            }
-            DesktopScreen(
-                screen,
-                { if (it == Action.Next) screen = screen.copy(stage = null) },
-                { null },
-                {},
-                null,
             )
-        }
+        ui.setContent { DesktopScreen(screen, {}, { null }, {}, null) }
         val steps =
             ui.onNodeWithContentDescription(
                 "Validate ADB, completed. Select device, completed. Inspect device, current"
             )
         steps.assertExists()
-        ui.onNodeWithText("Finish").performClick()
+        ui.onNodeWithText("Finish").assertDoesNotExist()
+        ui.runOnIdle { screen = screen.copy(stage = null, info = report) }
         steps.assertDoesNotExist()
-        ui.onNodeWithText("Selected device  •  fixture").assertIsDisplayed()
+        ui.onNodeWithText("Device ready  •  fixture").assertIsDisplayed()
     }
 
     @Test

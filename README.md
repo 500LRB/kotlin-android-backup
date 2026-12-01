@@ -27,10 +27,10 @@ In GitHub, open **Actions**, select a successful **Desktop build** run and downl
 
 ## Inspect a device
 
-1. Open **Set up a device**. Settings validates an ADB executable from PATH, Android SDK locations or the app-managed folder. Use **Browse** and **Validate ADB** to select an official executable manually. Clear the path and validate to return to automatic discovery. If tools are missing, the **Official Platform Tools** link opens the Android developers’ download page.
+1. Open **Set up a device**. With validated ADB, the app opens **Connected devices**. When configuration is required, Settings validates an ADB executable from PATH, Android SDK locations or the app-managed folder. Use **Browse** and **Validate ADB** to select an official executable manually. Clear the path and validate to return to automatic discovery. If tools are missing, the **Official Platform Tools** link opens the Android developers’ download page.
 2. Connect the device by USB and approve the OS debugging dialog. Alternatively, use **Wireless debugging** on Android 11 or later. Pair using the IP, pairing port and six-digit code from the device. Then connect using its separate connection port. Advertised endpoints can be listed with **Discover with mDNS**.
 3. In **Connected devices**, choose an authorized row. Checking existing root with a root manager is optional and may prompt on the device. Choose **Inspect** to read system properties, current user, visible profile IDs, package count, storage, battery and shell privileges. The bottom bar shows the current phase and supports cancellation.
-4. **Device information** shows the result, field-level unknowns, capability explanations and a copyable report that omits the connection ID. If the target disconnects or its transport changes, select it again.
+4. Setup completes after inspection. **Device information** shows the result, field-level unknowns, capability explanations and a copyable report that omits the connection ID. If the target disconnects or its transport changes, select it again.
 
 To reboot an inspected device, open **Reboot device** on Overview, choose a mode and confirm the target. Available modes depend on the device. Select the device again after it reconnects.
 
@@ -45,7 +45,7 @@ Choose a writable destination and select **Review**. Check the source device, An
 ## Restore a directory backup
 
 1. Choose **Restore** from Overview or the sidebar and inspect the intended target device. Check its connection ID and Android user in the wizard.
-2. Open the snapshot folder containing `manifest.json`. Select individual apps, public files and directories, then choose **Check compatibility**. Each app includes its full APK set. Files go into the corresponding public folder of the target profile.
+2. Open the snapshot folder containing `manifest.json`. Expand categories and select individual apps, public files and directories, or use **Select all** for a category. Search and sort the list, then choose **Check compatibility**. Each app includes its full APK set. Files go into the corresponding public folder of the target profile.
 3. Review each decision. An existing file can be skipped, replaced or saved alongside the original with a `.restored` suffix when that name is available. Installed apps default to **Skip**. Review identifies identical, newer, incompatible and differently signed packages.
 4. Choose **Confirm restore** to write the selected items. The results show verified and skipped items. If the device disconnects or the operation stops, inspect the target and review again before continuing. A completed installation or file replacement persists after cancellation.
 
