@@ -22,7 +22,7 @@ class BackupFlowTest {
             BackupContent(
                 flow,
                 { page = Page.OVERVIEW },
-                layout = { body, footer, active ->
+                layout = { body, footer, active, _ ->
                     DesktopScreen(
                         ScreenState(Preferences(), page = page),
                         { if (it is Action.Navigate) page = it.page },

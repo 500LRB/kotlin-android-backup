@@ -48,7 +48,7 @@ internal class BackupWorkflow(val source: BackupSource, private val info: Inspec
 internal fun BackupContent(
     flow: BackupWorkflow,
     close: () -> Unit,
-    layout: @Composable (@Composable () -> Unit, @Composable () -> Unit, Boolean) -> Unit,
+    layout: @Composable (@Composable () -> Unit, @Composable () -> Unit, Boolean, Boolean) -> Unit,
     pickDirectory: () -> Path?,
 ) {
     val scope = rememberCoroutineScope()
@@ -201,5 +201,6 @@ internal fun BackupContent(
             }
         },
         executing,
+        busy,
     )
 }

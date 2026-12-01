@@ -1,5 +1,9 @@
 # Implementation status
 
+## 2026-12-01 · Device reboot controls
+
+Overview offers confirmed reboot requests for the selected, inspected device. Download mode requires a Samsung manufacturer report. Bootloader/Fastboot is offered for identified non-Samsung devices. Fastbootd additionally requires Android 10 or newer and reported dynamic partitions. These properties are compatibility signals. The device firmware determines whether the requested mode is entered. Reboot controls are disabled during device setup, wireless operations, backup and restore. ADB rechecks the selected transport before sending the request.
+
 ## 2026-12-01 · Milestone 3 directory restore
 
 Restore is available from Overview and the sidebar. It binds to the inspected Android transport and user, validates all version 1 directory payloads, and offers granular selection followed by a read-only compatibility and conflict review. APKs are installed as complete signed sets. Public files are staged beside their target and checked before and after publication. Results report installed APK byte hashes or file-content verification. Root and companion access are unnecessary for this workflow.

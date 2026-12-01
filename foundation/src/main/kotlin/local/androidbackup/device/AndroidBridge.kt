@@ -11,6 +11,7 @@ interface DeviceBridge {
     suspend fun pair(endpoint: String, code: String)
     suspend fun connect(endpoint: String)
     suspend fun discoverWireless(): List<String>
+    suspend fun reboot(target: DeviceSession, mode: RebootMode) { throw AdbFailure("Reboot is unavailable.") }
 }
 
 data class ProbeProgress(val phase: String, val completed: Int, val total: Int)
@@ -62,6 +63,19 @@ class AndroidBridge(private val installation: Installation, private val runner: 
             throw SessionLost()
     }
 
+    override suspend fun reboot(target: DeviceSession, mode: RebootMode) {
+        validate(target)
+        if (mode !in setOf(RebootMode.SYSTEM, RebootMode.RECOVERY)) {
+            suspend fun property(key: String) = command(target, listOf("shell", "getprop", key)).checked()
+            val manufacturer = property("ro.product.manufacturer")
+            val api = if (mode == RebootMode.FASTBOOTD) property("ro.build.version.sdk").toIntOrNull() else null
+            val dynamic = if (mode == RebootMode.FASTBOOTD) property("ro.boot.dynamic_partitions") else null
+            mode.unavailableReason(manufacturer, api, dynamic)?.let { throw AdbFailure(it) }
+            validate(target)
+        }
+        command(target, listOfNotNull("reboot", mode.argument), timeout = 15_000).checked()
+    }
+
     override suspend fun inspect(target: DeviceSession, checkExistingRoot: Boolean, progress: (ProbeProgress) -> Unit): Inspection {
         val total = 6
         val warnings = mutableListOf<String>()
@@ -85,6 +99,8 @@ class AndroidBridge(private val installation: Installation, private val runner: 
             "Security patch" to "ro.build.version.security_patch", "CPU ABIs" to "ro.product.cpu.abilist",
             "Build fingerprint" to "ro.build.fingerprint")
         for ((label, key) in properties) fields[label] = clean(optional(label, "getprop", key))
+        val dynamic = shell("getprop", "ro.boot.dynamic_partitions")
+        fields["Dynamic partitions"] = dynamic.out.trim().takeIf { dynamic.exit == 0 && it in setOf("true", "false") }
         fields["Kernel"] = clean(optional("Kernel", "uname", "-r"))
         step("Reading users and package inventory", 2)
         val user = currentUser()

@@ -23,10 +23,16 @@ data class ScreenState(
     val inventory: Inventory? = null, val discoveryError: String? = null, val listError: String? = null,
     val selected: DeviceSession? = null, val info: Inspection? = null, val progress: ProbeProgress? = null,
     val consent: Boolean = false, val nonRoot: Boolean = prefs.attemptWithoutRoot, val notice: String? = null,
+    val rebooting: Boolean = false,
     val wirelessBusy: Boolean = false, val wirelessMessage: String? = null, val services: List<String> = emptyList()
 )
 
+internal fun ScreenState.canReboot(target: DeviceSession, mode: RebootMode): Boolean =
+    !rebooting && !wirelessBusy && !searching && stage == null && progress == null && selected == target &&
+        inventory?.contains(target) == true && info?.let { it.target == target && mode.unavailableReason(it) == null } == true
+
 sealed interface Action {
+    data class Reboot(val target: DeviceSession, val mode: RebootMode) : Action
     data class Navigate(val page: Page) : Action
     data class Configure(val path: String) : Action
     data class Choose(val device: Device) : Action
@@ -70,8 +76,10 @@ class Workspace(
         configure(prefs.adbPath)
     }
 
-    fun dispatch(action: Action) {
+    fun dispatch(action: Action, transferBusy: Boolean = false) {
+        if (s.rebooting && action !is Action.Navigate && action != Action.Refresh) return
         when (action) {
+            is Action.Reboot -> if (!transferBusy && s.canReboot(action.target, action.mode)) reboot(action)
             is Action.Navigate -> mutable.value = s.copy(page = action.page)
             is Action.Configure -> {
                 preferences(s.prefs.copy(adbPath = action.path.trim()))
@@ -179,6 +187,25 @@ class Workspace(
                 refresh.trySend(Unit)
             } catch (failure: AdbFailure) {
                 mutable.value = s.copy(progress = null, notice = failure.message)
+            }
+        }
+    }
+
+    private fun reboot(action: Action.Reboot) {
+        val client = bridge ?: return
+        mutable.value = s.copy(rebooting = true, notice = null)
+        scope.launch {
+            try {
+                client.reboot(action.target, action.mode)
+                mutable.value = s.copy(selected = null, info = null, consent = false,
+                    notice = "Reboot to ${action.mode.label} requested. Select the device again after it returns.")
+            } catch (_: SessionLost) {
+                invalidate()
+            } catch (failure: AdbFailure) {
+                mutable.value = s.copy(notice = failure.message ?: "Reboot request failed.")
+            } finally {
+                mutable.value = s.copy(rebooting = false)
+                refresh.trySend(Unit)
             }
         }
     }

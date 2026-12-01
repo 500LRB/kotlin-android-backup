@@ -29,7 +29,7 @@ private val dark = darkColorScheme(primary = Color(0xff8bd7c7), onPrimary = Colo
     onSurface = Color(0xffe1eae5), onSurfaceVariant = Color(0xffb4c7be), outlineVariant = Color(0xff3a4a44))
 
 @Composable
-fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, browse: () -> String?, backupBody: @Composable () -> Unit, backupBar: (@Composable () -> Unit)?) {
+fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, browse: () -> String?, backupBody: @Composable () -> Unit, backupBar: (@Composable () -> Unit)?, transferBusy: Boolean = false) {
     val darkMode = when (s.prefs.theme) { Theme.System -> isSystemInDarkTheme(); Theme.Dark -> true; Theme.Light -> false }
     MaterialTheme(colorScheme = if (darkMode) dark else light, typography = desktopTypography) {
         Surface(Modifier.fillMaxSize()) {
@@ -63,7 +63,7 @@ fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, browse: () -> String?,
                         Spacer(Modifier.height(18.dp))
                         s.notice?.let { Notice(it); Spacer(Modifier.height(8.dp)) }
                         when (s.page) {
-                            Page.OVERVIEW -> Overview(s, send)
+                            Page.OVERVIEW -> Overview(s, send, transferBusy)
                             Page.DEVICES -> DeviceList(s, send)
                             Page.SETTINGS -> Settings(s, send, browse)
                             Page.WIRELESS -> Wireless(s, send)
@@ -136,7 +136,7 @@ internal fun Panel(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun Overview(s: ScreenState, send: (Action) -> Unit) {
+private fun Overview(s: ScreenState, send: (Action) -> Unit, transferBusy: Boolean) {
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button({ send(Action.Navigate(Page.BACKUP)) }) { Text("New backup") }
@@ -177,6 +177,7 @@ private fun Overview(s: ScreenState, send: (Action) -> Unit) {
                 TextButton({ send(Action.Navigate(Page.INFO)) }) { Text("View device diagnostics") }
             }
         }
+        RebootCard(s, send, transferBusy)
     }
 }
 
