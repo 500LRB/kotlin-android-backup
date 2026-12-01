@@ -13,7 +13,7 @@ A completed snapshot is a backup-UUID directory containing manifest.json and ord
 | signerCertificateSha256 | Relative APK filename mapped to signer certificate digests verified by Android’s apksig library. An empty list produces a warning. |
 | result, warnings | Final classification and individual warnings |
 
-Generated payload filenames use item and component indices to avoid host filename restrictions and case collisions. Resolve them relative to the manifest directory. Original Android paths are metadata. A future importer must validate references, sizes, hashes and the format version before using them.
+Generated payload filenames use item and component indices to avoid host filename restrictions and case collisions. Resolve them relative to the manifest directory. Original Android paths are metadata. The directory importer validates the format version, relative object names, original public-folder scope, sizes and hashes before review.
 
 ## Verification and recovery
 
@@ -21,4 +21,4 @@ Review records the component list, source sizes, available timestamps and source
 
 Incomplete work lives in a hidden .incomplete-<plan key> directory within the destination. Its journal records operation ID, status and per-path progress. Retrying the same selection on the same device, profile and destination rehashes staged files before reuse. An unfinished file starts again at byte zero. A local lock serializes writers for the same plan. An abrupt process exit can leave temporary files or a hidden publication directory.
 
-Publication requires an atomic rename on the destination filesystem. Only the final backup-UUID directory represents a committed snapshot. Restore, archive import and encryption are planned.
+Publication requires an atomic rename on the destination filesystem. Only the final backup-UUID directory represents a committed snapshot. Restore accepts a published version 1 directory. Archive import and encryption are planned.

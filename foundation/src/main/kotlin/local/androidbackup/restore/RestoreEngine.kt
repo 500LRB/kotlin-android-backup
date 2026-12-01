@@ -1,0 +1,478 @@
+package local.androidbackup.restore
+
+import com.android.apksig.apk.ApkUtils
+import com.android.apksig.internal.apk.AndroidBinXmlParser
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.*
+import java.util.UUID
+import java.util.zip.ZipFile
+import kotlinx.coroutines.*
+import local.androidbackup.adb.*
+import local.androidbackup.backup.*
+import local.androidbackup.core.*
+
+enum class Decision(val label: String) {
+    RESTORE("Restore"),
+    SKIP("Skip"),
+    REPLACE("Replace"),
+    BOTH("Keep both"),
+}
+
+data class Assessment(
+    val item: RestoreItem,
+    val reason: String,
+    val options: List<Decision>,
+    val observed: String = "",
+)
+
+data class RestoreProgress(
+    val phase: String,
+    val item: String,
+    val completed: Int,
+    val total: Int,
+    val bytes: Long? = null,
+    val size: Long? = null,
+    val bytesPerSecond: Long? = null,
+)
+
+data class ItemResult(val item: String, val outcome: String)
+
+private fun quote(value: String) = "'" + value.replace("'", "'\\''") + "'"
+
+private fun blocked(item: RestoreItem, reason: String) =
+    Assessment(item, reason, listOf(Decision.SKIP))
+
+private data class ApkIdentity(
+    val version: Long,
+    val minSdk: Int,
+    val split: String,
+    val signers: List<String>,
+)
+
+private fun identity(payload: Payload, expectedPackage: String): ApkIdentity {
+    val data =
+        ZipFile(payload.file.toFile()).use { zip ->
+            var expanded = 0L
+            require(zip.size() <= 100_000) { "Too many APK entries." }
+            for (member in zip.entries()) {
+                require(member.size >= 0)
+                expanded = Math.addExact(expanded, member.size)
+                require(expanded <= 4L * 1024 * 1024 * 1024) {
+                    "APK contents exceed inspection limits."
+                }
+            }
+            val entry =
+                requireNotNull(zip.getEntry("AndroidManifest.xml")) { "Missing APK manifest." }
+            require(entry.size in 1..4_194_304)
+            zip.getInputStream(entry)
+                .use { it.readNBytes(4_194_305) }
+                .also { require(it.size.toLong() == entry.size) }
+        }
+    fun manifest() = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+    require(ApkUtils.getPackageNameFromBinaryAndroidManifest(manifest()) == expectedPackage) {
+        "APK package differs from backup."
+    }
+    val xml = AndroidBinXmlParser(manifest())
+    require(xml.next() == AndroidBinXmlParser.EVENT_START_ELEMENT && xml.name == "manifest")
+    val splitIndex =
+        (0 until xml.attributeCount).firstOrNull {
+            xml.getAttributeName(it) == "split" && xml.getAttributeNamespace(it).isEmpty()
+        }
+    val signers = signingCertificates(payload.file)
+    require(signers.isNotEmpty() && signers == payload.signers.sorted()) {
+        "APK signature is missing, invalid or differs from backup."
+    }
+    return ApkIdentity(
+        ApkUtils.getLongVersionCodeFromBinaryAndroidManifest(manifest()),
+        ApkUtils.getMinSdkVersionFromBinaryAndroidManifest(manifest()),
+        splitIndex?.let(xml::getAttributeStringValue) ?: "base",
+        signers,
+    )
+}
+
+class RestoreEngine(
+    val inspection: Inspection,
+    val user: Int,
+    private val installation: Installation,
+    private val runner: CommandRunner,
+) {
+    private val source = BackupSource(inspection.target, user, installation, runner)
+    private val prefix = listOf("-t", inspection.target.transportId.toString())
+    private val root = "/storage/emulated/$user"
+
+    private suspend fun adb(vararg args: String) =
+        runner.execute(Command(installation.path, prefix + args, timeoutMs = 600_000)).checked()
+
+    private suspend fun shell(vararg args: String) = adb("shell", *args)
+
+    private suspend fun state(path: String): String {
+        val p = quote(path)
+        return shell(
+                "if [ -L $p ]; then echo link; elif [ -d $p ]; then echo dir; elif [ -f $p ]; then echo file; elif [ -e $p ]; then echo other; else echo absent; fi"
+            )
+            .also {
+                require(it in setOf("file", "dir", "absent", "link", "other")) {
+                    "Unknown target file state."
+                }
+            }
+    }
+
+    private suspend fun digest(path: String): String =
+        shell("sha256sum", "<", quote(path)).substringBefore(' ').also {
+            require(it.matches(Regex("[0-9a-f]{64}")))
+        }
+
+    private suspend fun parents(relative: String, create: Boolean) {
+        require(shell("realpath", quote(root)) == root) { "Target profile storage is unavailable." }
+        var parent = root
+        for (component in relative.split('/').dropLast(1)) {
+            parent += "/$component"
+            when (state(parent)) {
+                "absent" -> if (create) shell("mkdir", quote(parent)) else return
+                "dir" -> Unit
+                else -> error("Unsafe target parent: $parent")
+            }
+            require(shell("realpath", quote(parent)) == parent) { "Target parent changed." }
+        }
+    }
+
+    private suspend fun assess(item: RestoreItem): Assessment {
+        source.validate()
+        if (item.kind == Kind.APK) {
+            val identities = item.parts.map { identity(it, item.id) }
+            val base =
+                identities.singleOrNull { it.split == "base" } ?: error("Expected one base APK.")
+            val names = identities.map { it.split }.toSet()
+            require(
+                names.size == identities.size && (item.splits == null || item.splits == names)
+            ) {
+                "APK split set is inconsistent."
+            }
+            require(
+                identities.all { it.version == base.version && it.signers == base.signers } &&
+                    (item.version == null || base.version == item.version)
+            ) {
+                "APK versions or signatures differ."
+            }
+            val api =
+                inspection.fields["API level"]?.toIntOrNull()
+                    ?: return blocked(item, "Target API level unknown.")
+            if (identities.any { it.minSdk > api })
+                return blocked(item, "Android API level is too low.")
+            val abis = inspection.fields["CPU ABIs"]?.split(',')?.map(String::trim)
+            if (item.abi != null && item.abi !in abis.orEmpty())
+                return blocked(item, "Target ABI is incompatible or unknown.")
+            val packages =
+                shell("pm", "list", "packages", "--user", user.toString(), item.id)
+                    .lineSequence()
+                    .filter(String::isNotBlank)
+                    .toList()
+            require(packages.all { it.startsWith("package:") }) {
+                "Unknown package inventory response."
+            }
+            val installed = "package:${item.id}" in packages
+            if (!installed) {
+                // Package code is shared across users. Check for a retained or other-profile
+                // package.
+                val dump = shell("dumpsys", "package", item.id)
+                if (Regex("""(?m)^\s*Package \[${Regex.escape(item.id)}]""").containsMatchIn(dump))
+                    return blocked(item, "Package already exists outside this profile.")
+                return Assessment(
+                    item,
+                    "Ready to install for user $user. Android checks installation policy.",
+                    listOf(Decision.RESTORE, Decision.SKIP),
+                )
+            }
+            val capture = source.inspect(Choice(item.id, "User apps"))
+            val version =
+                capture.version?.toLongOrNull()
+                    ?: return blocked(item, "Installed version unknown.")
+            if (version > base.version) return blocked(item, "A newer version is installed.")
+            val hashes = capture.parts.map { it.hash }.sorted()
+            if (hashes == item.parts.map { it.part.hash }.sorted())
+                return blocked(item, "Matching APK set already installed.")
+            val installedBase =
+                capture.parts.firstOrNull { it.path.endsWith("/base.apk") }
+                    ?: capture.parts.singleOrNull()
+                    ?: return blocked(item, "Cannot identify installed base APK.")
+            val temp = Files.createTempFile("restore-signature-", ".apk")
+            try {
+                source.copy(installedBase, temp) {}
+                if (!verified(temp, installedBase) || signingCertificates(temp) != base.signers)
+                    return blocked(item, "Installed signing certificates differ or are unknown.")
+            } finally {
+                Files.deleteIfExists(temp)
+            }
+            return Assessment(
+                item,
+                "Version $version installed. Replacing app code affects all profiles using it.",
+                listOf(Decision.SKIP, Decision.REPLACE),
+                hashes.joinToString(),
+            )
+        }
+        parents(item.id, false)
+        val path = "$root/${item.id}"
+        return when (state(path)) {
+            "absent" -> {
+                require(item.kind != Kind.FILE || item.id.contains('/'))
+                Assessment(item, "New target", listOf(Decision.RESTORE, Decision.SKIP))
+            }
+            "dir" ->
+                blocked(
+                    item,
+                    if (item.kind == Kind.DIRECTORY) "Directory already exists."
+                    else "Destination is a directory.",
+                )
+            "file" ->
+                if (item.kind != Kind.FILE) blocked(item, "Destination is a file.")
+                else {
+                    val hash = digest(path)
+                    if (hash == item.parts.single().part.hash)
+                        blocked(item, "Identical file already present.")
+                    else {
+                        val options = mutableListOf(Decision.SKIP, Decision.REPLACE)
+                        if (state("$path.restored") == "absent") options += Decision.BOTH
+                        Assessment(item, "A different file exists.", options, hash)
+                    }
+                }
+            else -> blocked(item, "Destination is a link or unsupported file type.")
+        }
+    }
+
+    suspend fun review(
+        items: List<RestoreItem>,
+        progress: (RestoreProgress) -> Unit,
+    ): List<Assessment> =
+        withContext(Dispatchers.IO) {
+            items
+                .sortedWith(compareBy<RestoreItem> { it.kind.ordinal }.thenBy { it.id })
+                .mapIndexed { index, item ->
+                    progress(RestoreProgress("Checking compatibility", item.id, index, items.size))
+                    try {
+                        assess(item)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (lost: SessionLost) {
+                        throw lost
+                    } catch (failure: Exception) {
+                        blocked(item, failure.message ?: "Compatibility check failed.")
+                    }
+                }
+        }
+
+    suspend fun execute(
+        review: List<Assessment>,
+        choices: Map<String, Decision>,
+        progress: (RestoreProgress) -> Unit,
+        record: (ItemResult) -> Unit,
+    ) =
+        withContext(Dispatchers.IO) {
+            val stage = Files.createTempDirectory("restore-verified-")
+            val copies = mutableListOf<Path>()
+            try {
+                // Freeze and verify all selected bytes before the first target write.
+                val prepared =
+                    review.mapIndexed { i, row ->
+                        val decision = choices.getValue(row.item.id)
+                        require(decision in row.options)
+                        if (decision == Decision.SKIP) return@mapIndexed row
+                        progress(RestoreProgress("Verifying backup", row.item.id, i, review.size))
+                        val parts =
+                            row.item.parts.map { payload ->
+                                val dest = stage.resolve(payload.file.fileName)
+                                copies.add(dest)
+                                val started = System.nanoTime()
+                                copyVerified(payload, dest) { bytes ->
+                                    val seconds = (System.nanoTime() - started) / 1_000_000_000
+                                    progress(
+                                        RestoreProgress(
+                                            "Staging payload",
+                                            row.item.id,
+                                            i,
+                                            review.size,
+                                            bytes,
+                                            payload.part.size,
+                                            if (seconds > 0) bytes / seconds else null,
+                                        )
+                                    )
+                                }
+                                payload.copy(file = dest)
+                            }
+                        row.copy(item = row.item.copy(parts = parts))
+                    }
+                source.validate()
+                // df output differs across Android versions. Use available blocks only when
+                // recognizable.
+                val required =
+                    prepared
+                        .filter {
+                            choices[it.item.id] != Decision.SKIP && it.item.parts.isNotEmpty()
+                        }
+                        .groupBy { if (it.item.kind == Kind.APK) "/data" else root }
+                for ((volume, rows) in required) {
+                    val response =
+                        runner.execute(
+                            Command(
+                                installation.path,
+                                prefix + listOf("shell", "df", "-k", quote(volume)),
+                            )
+                        )
+                    val columns =
+                        response.out.trim().lineSequence().last().trim().split(Regex("""\s+"""))
+                    val freeKiB =
+                        if (response.exit == 0 && columns.getOrNull(4)?.endsWith('%') == true)
+                            columns.getOrNull(3)?.toLongOrNull()
+                        else null
+                    val bytes =
+                        rows
+                            .flatMap { it.item.parts }
+                            .fold(0L) { sum, payload -> Math.addExact(sum, payload.part.size) }
+                    require(
+                        freeKiB == null ||
+                            freeKiB >= bytes / 1024 + if (bytes % 1024 == 0L) 0 else 1
+                    ) {
+                        "Insufficient target space on $volume."
+                    }
+                }
+                val destinations = mutableSetOf<String>()
+                for (row in prepared) {
+                    val decision = choices.getValue(row.item.id)
+                    if (decision == Decision.SKIP) continue
+                    val destination =
+                        row.item.id + if (decision == Decision.BOTH) ".restored" else ""
+                    require(destinations.add(destination)) {
+                        "Two selections target $destination. Review the choices again."
+                    }
+                    progress(RestoreProgress("Validating selection", row.item.id, 0, prepared.size))
+                    require(assess(row.item) == row) {
+                        "Target changed for ${row.item.id}. Review again."
+                    }
+                }
+                for ((i, row) in prepared.withIndex()) {
+                    val item = row.item
+                    val decision = choices.getValue(item.id)
+                    if (decision == Decision.SKIP) {
+                        record(ItemResult(item.id, "Skipped"))
+                        continue
+                    }
+                    progress(RestoreProgress("Rechecking target", item.id, i, prepared.size))
+                    require(assess(item) == row) { "Target changed for ${item.id}. Review again." }
+                    source.validate()
+                    fun phase(name: String) =
+                        progress(RestoreProgress(name, item.id, i, prepared.size))
+                    when (item.kind) {
+                        Kind.APK -> {
+                            phase("Installing APK set")
+                            val args =
+                                mutableListOf(
+                                    if (item.parts.size == 1) "install" else "install-multiple"
+                                )
+                            if (decision == Decision.REPLACE) args += "-r"
+                            args += listOf("--user", user.toString())
+                            args += item.parts.map { it.file.toString() }
+                            require(
+                                adb(*args.toTypedArray()).lines().any { it.trim() == "Success" }
+                            ) {
+                                "Android rejected the installation."
+                            }
+                            phase("Verifying installed APKs")
+                            val actual = source.inspect(Choice(item.id, "User apps"))
+                            require(
+                                actual.parts.map { it.hash }.sorted() ==
+                                    item.parts.map { it.part.hash }.sorted() &&
+                                    (item.version == null ||
+                                        actual.version?.toLongOrNull() == item.version)
+                            ) {
+                                "Installed APK set differs from backup."
+                            }
+                        }
+                        Kind.DIRECTORY -> {
+                            phase("Creating directory")
+                            parents(item.id, true)
+                            val path = "$root/${item.id}"
+                            shell("mkdir", "-p", quote(path))
+                            phase("Verifying directory")
+                            require(state(path) == "dir" && shell("realpath", quote(path)) == path)
+                        }
+                        Kind.FILE -> {
+                            val path =
+                                "$root/${item.id}" +
+                                    if (decision == Decision.BOTH) ".restored" else ""
+                            parents(item.id, true)
+                            val payload = item.parts.single()
+                            val temp =
+                                path.substringBeforeLast('/') + "/.restore-" + UUID.randomUUID()
+                            phase("Transferring file")
+                            try {
+                                require(state(temp) == "absent")
+                                adb("push", payload.file.toString(), temp)
+                                phase("Verifying transfer")
+                                require(digest(temp) == payload.part.hash) {
+                                    "Transferred bytes differ from backup."
+                                }
+                                source.validate()
+                                parents(item.id, false)
+                                if (decision == Decision.REPLACE) {
+                                    require(state(path) == "file" && digest(path) == row.observed) {
+                                        "Destination changed."
+                                    }
+                                    shell("mv", "-f", quote(temp), quote(path))
+                                } else {
+                                    require(state(path) == "absent") {
+                                        "Destination already exists: $path"
+                                    }
+                                    shell("mv", "-n", quote(temp), quote(path))
+                                    require(state(temp) == "absent") {
+                                        "Destination appeared during restore."
+                                    }
+                                }
+                                phase("Verifying restored file")
+                                require(
+                                    state(path) == "file" && digest(path) == payload.part.hash
+                                ) {
+                                    "Restored file differs from backup."
+                                }
+                            } finally {
+                                withContext(NonCancellable) {
+                                    try {
+                                        source.validate()
+                                        parents(item.id, false)
+                                        shell("rm", "-f", quote(temp))
+                                    } catch (_: Exception) {}
+                                }
+                            }
+                        }
+                    }
+                    record(
+                        ItemResult(
+                            item.id + if (decision == Decision.BOTH) ".restored" else "",
+                            "Verified",
+                        )
+                    )
+                }
+            } finally {
+                copies.forEach(Files::deleteIfExists)
+                Files.deleteIfExists(stage)
+            }
+        }
+}
+
+private suspend fun copyVerified(payload: Payload, dest: Path, progress: (Long) -> Unit) {
+    Files.newInputStream(payload.file, LinkOption.NOFOLLOW_LINKS).use { input ->
+        Files.newOutputStream(dest, StandardOpenOption.CREATE_NEW).use { output ->
+            val buffer = ByteArray(65536)
+            var bytes = 0L
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val n = input.read(buffer)
+                if (n < 0) break
+                bytes += n
+                require(bytes <= payload.part.size) { "Backup payload changed." }
+                output.write(buffer, 0, n)
+                progress(bytes)
+            }
+        }
+    }
+    require(verified(dest, payload.part)) { "Backup payload changed: ${payload.file.fileName}" }
+}

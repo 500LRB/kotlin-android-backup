@@ -1,6 +1,6 @@
 # Android Backup
 
-A Kotlin desktop application for inspecting authorized Android devices and backing up APK sets and accessible shared files. Restore is scheduled for Milestone 3. [Implementation status](docs/IMPLEMENTATION_STATUS.md)
+A Kotlin desktop application for inspecting authorized Android devices and backing up and restoring APK sets and accessible shared files. [Implementation status](docs/IMPLEMENTATION_STATUS.md)
 
 ## Build and run
 
@@ -39,6 +39,13 @@ The app remembers theme, custom ADB path and the default **Attempt without root*
 Choose **New backup** on Overview or in the sidebar. Complete device inspection if prompted. Expand a category to select individual APKs, files or folders, or use its **Select all** checkbox. Search by package ID, path or loaded app name. **Load app details** reads the remaining apps in expanded categories. **Estimate selected sizes** fills in missing size information. Selecting a folder includes its eligible descendants. Hidden entries, cache folders and symbolic links are excluded.
 
 Choose a writable destination and select **Review**. Check the source device, Android user, destination and selected apps or files. Expand an app to inspect its APK split names and sizes. **Confirm and back up** starts transfer and verification. The bottom bar shows overall and current-file progress, speed and file ETA when available, and offers cancellation even when you navigate away. The result shows the snapshot location and warnings. To retry interrupted work, inspect the same profile, repeat the selection and choose the same destination. [Directory format and recovery](docs/BACKUP_FORMAT.md)
+
+## Restore a directory backup
+
+1. Choose **Restore** from Overview or the sidebar and inspect the intended target device. Check its connection ID and Android user in the wizard.
+2. Open the snapshot folder containing `manifest.json`. Select individual apps, public files and directories, then choose **Check compatibility**. Each app includes its full APK set. Files go into the corresponding public folder of the target profile.
+3. Review each decision. An existing file can be skipped, replaced or saved alongside the original with a `.restored` suffix when that name is available. Installed apps default to **Skip**. Review identifies identical, newer, incompatible and differently signed packages.
+4. Choose **Confirm restore** to write the selected items. The results show verified and skipped items. If the device disconnects or the operation stops, inspect the target and review again before continuing. A completed installation or file replacement persists after cancellation.
 
 ## Project guide
 

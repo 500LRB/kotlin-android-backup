@@ -52,7 +52,7 @@ fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, browse: () -> String?,
                         HorizontalDivider()
                         Spacer(Modifier.height(10.dp))
                         Nav(Page.BACKUP, s.page, send)
-                        Nav(Page.RESTORE, s.page, send, enabled = false)
+                        Nav(Page.RESTORE, s.page, send)
                         Spacer(Modifier.weight(1f))
                         Nav(Page.SETTINGS, s.page, send)
                         Nav(Page.ABOUT, s.page, send)
@@ -67,10 +67,9 @@ fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, browse: () -> String?,
                             Page.DEVICES -> DeviceList(s, send)
                             Page.SETTINGS -> Settings(s, send, browse)
                             Page.WIRELESS -> Wireless(s, send)
-                            Page.BACKUP -> backupBody()
-                            Page.RESTORE -> Detail("Coming in Milestone 3")
+                            Page.BACKUP, Page.RESTORE -> backupBody()
                             Page.INFO -> Information(s, send)
-                            Page.ABOUT -> Text("${Product.name} is a local desktop utility for inspecting authorized Android devices.\n\nVersion 0.1.0  •  Apache License 2.0\n\nThis foundation build supports ADB connectivity and read-only inspection. Directory backup is available after device inspection. Restore is planned.")
+                            Page.ABOUT -> Text("${Product.name} is a local desktop utility for inspecting authorized Android devices.\n\nVersion 0.1.0  •  Apache License 2.0\n\nInspect a device to back up or restore APK sets and public files.")
                         }
                     }
                 }
@@ -97,7 +96,6 @@ private fun Nav(page: Page, selected: Page, send: (Action) -> Unit, enabled: Boo
             Spacer(Modifier.width(12.dp))
             Column {
                 Text(page.title, style = MaterialTheme.typography.labelLarge)
-                if (page == Page.RESTORE) Text("Coming in Milestone 3", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -142,7 +140,7 @@ private fun Overview(s: ScreenState, send: (Action) -> Unit) {
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button({ send(Action.Navigate(Page.BACKUP)) }) { Text("New backup") }
-            OutlinedButton({}, enabled = false) { Text("Restore") }
+            OutlinedButton({ send(Action.Navigate(Page.RESTORE)) }) { Text("Restore") }
         }
         Panel {
             Heading("Android Debug Bridge")
