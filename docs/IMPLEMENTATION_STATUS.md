@@ -1,5 +1,11 @@
 # Implementation status
 
+## 2026-12-01 · Milestone 3 directory restore
+
+Restore is available from Overview and the sidebar. It binds to the inspected Android transport and user, validates all version 1 directory payloads, and offers granular selection followed by a read-only compatibility and conflict review. APKs are installed as complete signed sets. Public files are staged beside their target and checked before and after publication. Results report installed APK byte hashes or file-content verification. Root and companion access are unnecessary for this workflow.
+
+The Linux build passed all 41 tests with zero skipped using `./gradlew --offline build test --rerun-tasks`. The round-trip tests create directory backups with the production writer and restore them to a simulated target profile. Coverage includes a signed base and feature split, keep-both file conflicts, empty directories, corrupt objects, invalid references, incompatible SDK, target changes and an end-to-end Compose confirmation flow. Physical-device and Windows restore execution remain unverified. Progress shows phases and counts during ADB commands and measured bytes while staging locally. After interruption, a fresh review reconciles target contents. Durable restore journaling, the backup library, operation history and standalone installer remain open.
+
 ## 2026-11-30 · Dependency and packaging maintenance
 
 Gradle 9.9.3, Kotlin 2.4.21, Compose 1.12.2 and the updated dependency set passed 35 tests on Linux with Temurin 21. The amd64 DEB and Linux x64 executable fat JAR both opened their windows on a virtual display. The Windows x64 dependency variant resolved, with MSI creation and Windows tests pending the first hosted CI run with this workflow. [Dependency audit](DEPENDENCY_AUDIT.md) · [Packaging instructions](../README.md#package-and-download)

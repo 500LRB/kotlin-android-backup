@@ -234,8 +234,8 @@ class BackupFlowTest {
         ui.onNodeWithText("base.apk", substring = true).assertExists()
         ui.onNodeWithText("Overview").performClick()
         ui.onAllNodesWithText("Restore").assertCountEquals(2)
-        ui.onAllNodesWithText("Restore")[0].assertIsNotEnabled()
-        ui.onAllNodesWithText("Restore")[1].assertIsNotEnabled()
+        ui.onAllNodesWithText("Restore")[0].assertIsEnabled()
+        ui.onAllNodesWithText("Restore")[1].assertIsEnabled()
         ui.onNode(
                 hasText("New backup") and
                     hasClickAction() and

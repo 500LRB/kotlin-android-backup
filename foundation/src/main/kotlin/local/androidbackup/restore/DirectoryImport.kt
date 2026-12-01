@@ -1,0 +1,177 @@
+package local.androidbackup.restore
+
+import java.nio.file.*
+import java.time.Instant
+import java.util.UUID
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+import local.androidbackup.backup.Part
+import local.androidbackup.backup.verified
+
+enum class Kind {
+    APK,
+    DIRECTORY,
+    FILE,
+}
+
+data class Payload(val file: Path, val part: Part, val signers: List<String>)
+
+data class RestoreItem(
+    val id: String,
+    val kind: Kind,
+    val parts: List<Payload> = emptyList(),
+    val version: Long? = null,
+    val abi: String? = null,
+    val splits: Set<String>? = null,
+)
+
+data class Snapshot(val id: UUID, val sourceUser: Int, val items: List<RestoreItem>)
+
+private val hashPattern = Regex("[0-9a-f]{64}")
+private val folders = setOf("DCIM", "Pictures", "Movies", "Music", "Download", "Documents")
+
+private fun JsonObject.string(key: String) = getValue(key).jsonPrimitive.content
+
+private fun JsonObject.optional(key: String) = get(key)?.jsonPrimitive?.contentOrNull
+
+private fun JsonObject.strings(key: String) =
+    getValue(key).jsonArray.map { it.jsonPrimitive.content }
+
+suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): Snapshot =
+    withContext(Dispatchers.IO) {
+        val root = directory.toRealPath()
+        require(!root.fileName.toString().startsWith(".")) {
+            "Choose a published backup directory."
+        }
+        val manifest = root.resolve("manifest.json")
+        require(Files.isRegularFile(manifest, LinkOption.NOFOLLOW_LINKS)) {
+            "Missing snapshot manifest."
+        }
+        val bytes =
+            Files.newInputStream(manifest, LinkOption.NOFOLLOW_LINKS).use {
+                it.readNBytes(8_388_609)
+            }
+        require(bytes.size <= 8_388_608) { "Manifest exceeds 8 MiB." }
+        val json =
+            Json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true)).jsonObject
+        require(
+            json.string("formatVersion") == "1" &&
+                json.string("encryption") == "none" &&
+                json.string("compression") == "none" &&
+                json.string("provider") == "authorized-adb"
+        ) {
+            "Unsupported backup format."
+        }
+        require(
+            json.string("result") in setOf("Completed and verified", "Completed with warnings")
+        ) {
+            "Incomplete snapshot."
+        }
+        val uuid = UUID.fromString(json.string("backupId"))
+        Instant.parse(json.string("createdAt"))
+        val user = json.string("user").toInt().also { require(it >= 0) }
+        val signatures = json.getValue("signerCertificateSha256").jsonObject
+        val entries = mutableListOf<RestoreItem>()
+        val seen = mutableSetOf<String>()
+        fun add(item: RestoreItem) {
+            require(seen.add(item.id)) { "Duplicate restore destination: ${item.id}" }
+            entries += item
+        }
+        json.getValue("items").jsonArray.forEachIndexed { i, element ->
+            val item = element.jsonObject
+            val category = item.string("category")
+            val app = category in setOf("User apps", "System apps")
+            val source = item.string("source")
+            require(item.string("privateData") == "not selected")
+            fun relative(path: String): String {
+                val prefix = "/storage/emulated/$user/"
+                require(
+                    path.length <= 4096 && path.startsWith(prefix) && path.none(Char::isISOControl)
+                )
+                val rel = path.removePrefix(prefix)
+                val components = rel.split('/')
+                require(
+                    components.first() == category &&
+                        components.none {
+                            it.isEmpty() || it.startsWith('.') || it.equals("cache", true)
+                        }
+                )
+                require(path == source || path.startsWith("$source/")) {
+                    "File outside selected folder."
+                }
+                return rel
+            }
+            if (app) require(source.matches(Regex("[A-Za-z][A-Za-z0-9_.]*")))
+            else {
+                require(category in folders) { "Unsupported file category." }
+                relative(source)
+            }
+            val dirs = item.strings("directories")
+            require(!app || dirs.isEmpty())
+            dirs.forEach { add(RestoreItem(relative(it), Kind.DIRECTORY)) }
+            val parts =
+                item.getValue("parts").jsonArray.mapIndexed { j, value ->
+                    val obj = value.jsonObject
+                    val file = obj.string("file")
+                    require(file == "item-$i-$j" + if (app) ".apk" else ".bin") {
+                        "Invalid payload reference."
+                    }
+                    val part =
+                        Part(
+                            obj.string("originalPath"),
+                            obj.string("size").toLong(),
+                            obj.string("sha256"),
+                        )
+                    require(part.size >= 0 && part.hash.matches(hashPattern))
+                    val local = root.resolve(file)
+                    progress("Checking $file")
+                    require(verified(local, part)) { "Missing, changed or damaged payload: $file" }
+                    val signers = if (app) signatures.strings(file) else emptyList()
+                    require(signers.all(hashPattern::matches))
+                    Payload(local, part, signers)
+                }
+            require(parts.isNotEmpty() || dirs.isNotEmpty())
+            if (app) {
+                val splits =
+                    item["splitNames"]
+                        ?.takeUnless { it == JsonNull }
+                        ?.jsonArray
+                        ?.map { it.jsonPrimitive.content }
+                require(
+                    splits == null ||
+                        (splits.size == parts.size && splits.distinct().size == splits.size)
+                )
+                add(
+                    RestoreItem(
+                        source,
+                        Kind.APK,
+                        parts,
+                        item.optional("versionCode")?.toLong(),
+                        item.optional("primaryAbi"),
+                        splits?.toSet(),
+                    )
+                )
+            } else
+                parts.forEach {
+                    val path = relative(it.part.path)
+                    require(path.contains('/')) { "A storage category cannot be a file." }
+                    add(RestoreItem(path, Kind.FILE, listOf(it)))
+                }
+        }
+        require(entries.isNotEmpty()) { "Empty snapshot." }
+        val files = entries.filter { it.kind == Kind.FILE }.map { it.id }.toSet()
+        require(
+            entries
+                .filter { it.kind != Kind.APK }
+                .none { item ->
+                    generateSequence(item.id.substringBeforeLast('/', "")) {
+                            it.substringBeforeLast('/', "")
+                        }
+                        .takeWhile { it.isNotEmpty() }
+                        .any(files::contains)
+                }
+        ) {
+            "Conflicting file and directory paths."
+        }
+        Snapshot(uuid, user, entries)
+    }

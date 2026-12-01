@@ -36,17 +36,17 @@ fun main() {
             val inspected = screen.info
             val installation = screen.installation
             val user = inspected?.fields?.get("Current user")?.toIntOrNull()
-            var resumeBackup by remember { mutableStateOf(false) }
+            var resumePage by remember { mutableStateOf<Page?>(null) }
             val send: (Action) -> Unit = { action ->
                 workspace.dispatch(action)
-                if (action == Action.Cancel) resumeBackup = false
-                if (resumeBackup && action == Action.Next && screen.stage == Stage.INSPECT && user != null) {
-                    resumeBackup = false
-                    workspace.dispatch(Action.Navigate(Page.BACKUP))
+                if (action == Action.Cancel) resumePage = null
+                if (resumePage != null && action == Action.Next && screen.stage == Stage.INSPECT && user != null) {
+                    workspace.dispatch(Action.Navigate(requireNotNull(resumePage)))
+                    resumePage = null
                 }
             }
             key(inspected, installation) {
-                var started by remember { mutableStateOf(false) }
+                var backupStarted by remember { mutableStateOf(false) }
                 val browse = {
                     val dialog = FileDialog(window, "Select the ADB executable", FileDialog.LOAD)
                     try {
@@ -54,23 +54,39 @@ fun main() {
                         dialog.files.firstOrNull()?.absolutePath
                     } finally { dialog.dispose() }
                 }
-                LaunchedEffect(screen.page) { if (screen.page == Page.BACKUP) started = true }
-                if (started && inspected != null && user != null && installation != null) {
-                    val flow = remember { BackupWorkflow(local.androidbackup.backup.BackupSource(inspected.target,user,installation,runner),inspected) }
-                    BackupContent(flow, {
-                        started = false
-                        workspace.dispatch(Action.Navigate(Page.OVERVIEW))
-                    }, layout = { content, bar, operating ->
-                        DesktopScreen(screen, send, browse, content,
-                            if (operating || (screen.page == Page.BACKUP && screen.stage == null)) bar else null)
-                    }) {
-                        val chooser = javax.swing.JFileChooser().apply { fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY }
-                        if (chooser.showOpenDialog(window) == javax.swing.JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null
+                val pickDirectory = {
+                    val chooser = javax.swing.JFileChooser().apply { fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY }
+                    if (chooser.showOpenDialog(window) == javax.swing.JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null
+                }
+                LaunchedEffect(screen.page) { if (screen.page == Page.BACKUP) backupStarted = true }
+                if (inspected != null && user != null && installation != null) {
+                    val engine = remember { local.androidbackup.restore.RestoreEngine(inspected, user, installation, runner) }
+                    val restore = remember { RestoreWizard() }
+                    val scope = rememberCoroutineScope()
+                    val shell: @Composable (@Composable () -> Unit, (@Composable () -> Unit)?, Boolean) -> Unit = { backupBody, backupBar, backingUp ->
+                        val restoring = screen.page == Page.RESTORE
+                        DesktopScreen(screen, send, browse, {
+                            if (restoring) restore.Body(engine, scope, pickDirectory, enabled = !backingUp)
+                            else if (restore.busy) Detail("A restore operation is in progress.")
+                            else backupBody()
+                        }, when {
+                            backingUp -> backupBar
+                            restore.busy || restoring -> ({ restore.Bar(engine, scope, !backingUp) { send(Action.Navigate(Page.OVERVIEW)) } })
+                            screen.page == Page.BACKUP && screen.stage == null -> backupBar
+                            else -> null
+                        })
                     }
+                    if (backupStarted) {
+                        val flow = remember { BackupWorkflow(local.androidbackup.backup.BackupSource(inspected.target,user,installation,runner),inspected) }
+                        BackupContent(flow, {
+                            backupStarted = false
+                            send(Action.Navigate(Page.OVERVIEW))
+                        }, shell, pickDirectory)
+                    } else shell({}, null, false)
                 } else {
                     DesktopScreen(screen, send, browse, {
-                        Detail("Inspect an authorized device to select its apps and files.")
-                        androidx.compose.material3.Button({ resumeBackup = true; send(Action.Start) }) { androidx.compose.material3.Text("Set up a device") }
+                        Detail("Inspect an authorized device to continue.")
+                        androidx.compose.material3.Button({ resumePage = screen.page; send(Action.Start) }) { androidx.compose.material3.Text("Set up a device") }
                     }, null)
                 }
             }

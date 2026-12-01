@@ -58,12 +58,12 @@ data class Inspection(
         val cannotRestore = Capability(Access.UNKNOWN, Availability.UNAVAILABLE, "Read-only report.")
         val report = Capability(Access.ADB, Availability.AVAILABLE, "Copy the inspected fields as a local text report. Unknowns are included.")
         val apkBackup = Capability(Access.ADB, Availability.UNKNOWN, "Review the selected package to check readable APK components.")
-        val noApks = Capability(Access.ADB, Availability.UNAVAILABLE, "APK restore is planned for Milestone 3.")
+        val restoreApks = Capability(Access.ADB, Availability.UNKNOWN, "Restore review checks the APK set against this target.")
         val privateData = Capability(Access.ROOT, Availability.UNAVAILABLE,
             if (attemptWithoutRoot) "No implemented non-root provider for private data." else "Privileged backup and restore providers are not implemented.")
         val personal = Capability(Access.COMPANION, Availability.UNAVAILABLE, "The optional companion provider is planned.")
         return listOf(Feature("Device information report", report, cannotRestore),
-            Feature("Application APKs", apkBackup, noApks), Feature("Private app data", privateData, privateData),
+            Feature("Application APKs", apkBackup, restoreApks), Feature("Private app data", privateData, privateData),
             Feature("Contacts", personal, personal))
     }
 }

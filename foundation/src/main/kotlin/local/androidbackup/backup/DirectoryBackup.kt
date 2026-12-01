@@ -32,7 +32,7 @@ data class TransferStatus(
 
 private fun MessageDigest.hex() = digest().joinToString("") { "%02x".format(it) }
 
-private suspend fun verified(file: Path, part: Part): Boolean {
+internal suspend fun verified(file: Path, part: Part): Boolean {
     if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != part.size)
         return false
     val digest = MessageDigest.getInstance("SHA-256")
@@ -102,7 +102,7 @@ private fun objectName(i: Int, j: Int, c: Capture) =
 
 data class BackupResult(val directory: Path, val warnings: List<String>)
 
-private fun signingCertificates(file: Path): List<String> =
+internal fun signingCertificates(file: Path): List<String> =
     try {
         val verification = ApkVerifier.Builder(file.toFile()).build().verify()
         if (verification.isVerified)

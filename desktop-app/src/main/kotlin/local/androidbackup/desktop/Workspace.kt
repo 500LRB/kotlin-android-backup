@@ -72,7 +72,7 @@ class Workspace(
 
     fun dispatch(action: Action) {
         when (action) {
-            is Action.Navigate -> if (action.page != Page.RESTORE) mutable.value = s.copy(page = action.page)
+            is Action.Navigate -> mutable.value = s.copy(page = action.page)
             is Action.Configure -> {
                 preferences(s.prefs.copy(adbPath = action.path.trim()))
                 configure(s.prefs.adbPath)
