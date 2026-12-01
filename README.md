@@ -32,6 +32,8 @@ In GitHub, open **Actions**, select a successful **Desktop build** run and downl
 3. In **Connected devices**, choose an authorized row. Checking existing root with a root manager is optional and may prompt on the device. Choose **Inspect** to read system properties, current user, visible profile IDs, package count, storage, battery and shell privileges. The bottom bar shows the current phase and supports cancellation.
 4. **Device information** shows the result, field-level unknowns, capability explanations and a copyable report that omits the connection ID. If the target disconnects or its transport changes, select it again.
 
+To reboot an inspected device, open **Reboot device** on Overview, choose a mode and confirm the target. Available modes depend on the device. Select the device again after it reconnects.
+
 The app remembers theme, custom ADB path and the default **Attempt without root** preference. Pairing codes and device reports remain transient. The official Platform Tools installation retains its own authorization records.
 
 ## Create a directory backup

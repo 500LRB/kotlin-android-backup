@@ -63,18 +63,23 @@ fun main() {
                     val engine = remember { local.androidbackup.restore.RestoreEngine(inspected, user, installation, runner) }
                     val restore = remember { RestoreWizard() }
                     val scope = rememberCoroutineScope()
-                    val shell: @Composable (@Composable () -> Unit, (@Composable () -> Unit)?, Boolean) -> Unit = { backupBody, backupBar, backingUp ->
+                    val shell: @Composable (@Composable () -> Unit, (@Composable () -> Unit)?, Boolean, Boolean) -> Unit = { backupBody, backupBar, backingUp, backupBusy ->
                         val restoring = screen.page == Page.RESTORE
-                        DesktopScreen(screen, send, browse, {
-                            if (restoring) restore.Body(engine, scope, pickDirectory, enabled = !backingUp)
+                        val transferBusy = backupBusy || restore.busy
+                        val dispatch: (Action) -> Unit = { action ->
+                            if (action is Action.Reboot) workspace.dispatch(action, transferBusy) else send(action)
+                        }
+                        DesktopScreen(screen, dispatch, browse, {
+                            if (screen.rebooting) Detail("Wait for the reboot request to finish.")
+                            else if (restoring) restore.Body(engine, scope, pickDirectory, enabled = !backupBusy)
                             else if (restore.busy) Detail("A restore operation is in progress.")
                             else backupBody()
                         }, when {
                             backingUp -> backupBar
-                            restore.busy || restoring -> ({ restore.Bar(engine, scope, !backingUp) { send(Action.Navigate(Page.OVERVIEW)) } })
-                            screen.page == Page.BACKUP && screen.stage == null -> backupBar
+                            restore.busy || restoring -> ({ restore.Bar(engine, scope, !backupBusy && !screen.rebooting) { send(Action.Navigate(Page.OVERVIEW)) } })
+                            screen.page == Page.BACKUP && screen.stage == null && !screen.rebooting -> backupBar
                             else -> null
-                        })
+                        }, transferBusy)
                     }
                     if (backupStarted) {
                         val flow = remember { BackupWorkflow(local.androidbackup.backup.BackupSource(inspected.target,user,installation,runner),inspected) }
@@ -82,7 +87,7 @@ fun main() {
                             backupStarted = false
                             send(Action.Navigate(Page.OVERVIEW))
                         }, shell, pickDirectory)
-                    } else shell({}, null, false)
+                    } else shell({}, null, false, false)
                 } else {
                     DesktopScreen(screen, send, browse, {
                         Detail("Inspect an authorized device to continue.")
