@@ -274,10 +274,19 @@ class RestoreEngine(
         choices: Map<String, Decision>,
         progress: (RestoreProgress) -> Unit,
         record: (ItemResult) -> Unit,
+    ) = execute(review, choices, progress, record, {})
+
+    suspend fun execute(
+        review: List<Assessment>,
+        choices: Map<String, Decision>,
+        progress: (RestoreProgress) -> Unit,
+        record: (ItemResult) -> Unit,
+        event: (ExecutionEvent) -> Unit,
     ) =
         withContext(Dispatchers.IO) {
             val stage = Files.createTempDirectory("restore-verified-")
             val copies = mutableListOf<Path>()
+            var active: String? = null
             try {
                 // Freeze and verify all selected bytes before the first target write.
                 val prepared =
@@ -285,13 +294,39 @@ class RestoreEngine(
                         val decision = choices.getValue(row.item.id)
                         require(decision in row.options)
                         if (decision == Decision.SKIP) return@mapIndexed row
+                        active = row.item.id
+                        event(
+                            ExecutionEvent(
+                                row.item.id,
+                                ExecutionStatus.VERIFYING,
+                                "Verifying backup",
+                            )
+                        )
                         progress(RestoreProgress("Verifying backup", row.item.id, i, review.size))
                         val parts =
                             row.item.parts.map { payload ->
                                 val dest = stage.resolve(payload.file.fileName)
                                 copies.add(dest)
                                 val started = System.nanoTime()
+                                event(
+                                    ExecutionEvent(
+                                        row.item.id,
+                                        ExecutionStatus.VERIFYING,
+                                        "Staging payload",
+                                        payload.part.path,
+                                    )
+                                )
                                 copyVerified(payload, dest) { bytes ->
+                                    event(
+                                        ExecutionEvent(
+                                            row.item.id,
+                                            ExecutionStatus.VERIFYING,
+                                            "Staging payload",
+                                            payload.part.path,
+                                            bytes,
+                                            payload.part.size,
+                                        )
+                                    )
                                     val seconds = (System.nanoTime() - started) / 1_000_000_000
                                     progress(
                                         RestoreProgress(
@@ -305,10 +340,26 @@ class RestoreEngine(
                                         )
                                     )
                                 }
+                                event(
+                                    ExecutionEvent(
+                                        row.item.id,
+                                        ExecutionStatus.QUEUED,
+                                        "Staged payload verified",
+                                        payload.part.path,
+                                    )
+                                )
                                 payload.copy(file = dest)
                             }
+                        event(
+                            ExecutionEvent(
+                                row.item.id,
+                                ExecutionStatus.QUEUED,
+                                "Backup payloads checked",
+                            )
+                        )
                         row.copy(item = row.item.copy(parts = parts))
                     }
+                active = null
                 source.validate()
                 // df output differs across Android versions. Use available blocks only when
                 // recognizable.
@@ -352,26 +403,46 @@ class RestoreEngine(
                     require(destinations.add(destination)) {
                         "Two selections target $destination. Review the choices again."
                     }
+                    active = row.item.id
+                    event(
+                        ExecutionEvent(
+                            row.item.id,
+                            ExecutionStatus.VERIFYING,
+                            "Validating selection",
+                        )
+                    )
                     progress(RestoreProgress("Validating selection", row.item.id, 0, prepared.size))
                     require(assess(row.item) == row) {
                         "Target changed for ${row.item.id}. Review again."
                     }
+                    event(ExecutionEvent(row.item.id, ExecutionStatus.QUEUED, "Selection checked"))
                 }
                 for ((i, row) in prepared.withIndex()) {
                     val item = row.item
                     val decision = choices.getValue(item.id)
                     if (decision == Decision.SKIP) {
+                        event(
+                            ExecutionEvent(
+                                item.id,
+                                ExecutionStatus.SKIPPED,
+                                "Skipped by restore plan",
+                            )
+                        )
                         record(ItemResult(item.id, "Skipped"))
                         continue
                     }
+                    active = item.id
+                    event(ExecutionEvent(item.id, ExecutionStatus.VERIFYING, "Rechecking target"))
                     progress(RestoreProgress("Rechecking target", item.id, i, prepared.size))
                     require(assess(item) == row) { "Target changed for ${item.id}. Review again." }
                     source.validate()
-                    fun phase(name: String) =
+                    fun phase(status: ExecutionStatus, name: String) {
+                        event(ExecutionEvent(item.id, status, name))
                         progress(RestoreProgress(name, item.id, i, prepared.size))
+                    }
                     when (item.kind) {
                         Kind.APK -> {
-                            phase("Installing APK set")
+                            phase(ExecutionStatus.TRANSFERRING, "Installing APK set")
                             val args =
                                 mutableListOf(
                                     if (item.parts.size == 1) "install" else "install-multiple"
@@ -384,7 +455,7 @@ class RestoreEngine(
                             ) {
                                 "Android rejected the installation."
                             }
-                            phase("Verifying installed APKs")
+                            phase(ExecutionStatus.VERIFYING, "Verifying installed APKs")
                             val actual = source.inspect(Choice(item.id, "User apps"))
                             require(
                                 actual.parts.map { it.hash }.sorted() ==
@@ -396,11 +467,11 @@ class RestoreEngine(
                             }
                         }
                         Kind.DIRECTORY -> {
-                            phase("Creating directory")
+                            phase(ExecutionStatus.TRANSFERRING, "Creating directory")
                             parents(item.id, true)
                             val path = "$root/${item.id}"
                             shell("mkdir", "-p", quote(path))
-                            phase("Verifying directory")
+                            phase(ExecutionStatus.VERIFYING, "Verifying directory")
                             require(state(path) == "dir" && canonical(path) == path)
                         }
                         Kind.FILE -> {
@@ -411,11 +482,11 @@ class RestoreEngine(
                             val payload = item.parts.single()
                             val temp =
                                 path.substringBeforeLast('/') + "/.restore-" + UUID.randomUUID()
-                            phase("Transferring file")
+                            phase(ExecutionStatus.TRANSFERRING, "Transferring file")
                             try {
                                 require(state(temp) == "absent")
                                 adb("push", payload.file.toString(), temp)
-                                phase("Verifying transfer")
+                                phase(ExecutionStatus.VERIFYING, "Verifying transfer")
                                 require(digest(temp) == payload.part.hash) {
                                     "Transferred bytes differ from backup."
                                 }
@@ -435,7 +506,7 @@ class RestoreEngine(
                                         "Destination appeared during restore."
                                     }
                                 }
-                                phase("Verifying restored file")
+                                phase(ExecutionStatus.VERIFYING, "Verifying restored file")
                                 require(
                                     state(path) == "file" && digest(path) == payload.part.hash
                                 ) {
@@ -452,13 +523,27 @@ class RestoreEngine(
                             }
                         }
                     }
-                    record(
-                        ItemResult(
-                            item.id + if (decision == Decision.BOTH) ".restored" else "",
-                            "Verified",
+                    val destination = item.id + if (decision == Decision.BOTH) ".restored" else ""
+                    event(
+                        ExecutionEvent(
+                            item.id,
+                            ExecutionStatus.VERIFIED,
+                            if (decision == Decision.BOTH)
+                                "Restored as ${destination.substringAfterLast('/')}"
+                            else "Target verified",
                         )
                     )
+                    active = null
+                    record(ItemResult(destination, "Verified"))
                 }
+            } catch (failure: Exception) {
+                active?.let {
+                    val status =
+                        if (failure is CancellationException) ExecutionStatus.CANCELLED
+                        else ExecutionStatus.FAILED
+                    event(ExecutionEvent(it, status, status.label))
+                }
+                throw failure
             } finally {
                 copies.forEach(Files::deleteIfExists)
                 Files.deleteIfExists(stage)

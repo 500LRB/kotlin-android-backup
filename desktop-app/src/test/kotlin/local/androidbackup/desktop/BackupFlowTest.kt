@@ -244,6 +244,11 @@ class BackupFlowTest {
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }
+        ui.onNodeWithText("Operation queue").assertExists()
+        ui.onNodeWithContentDescription("Field Notes app icon").assertExists()
+        ui.onNodeWithText("Follow active item").performClick()
+        ui.onNodeWithText("Show 2 APK components").performClick()
+        ui.onNodeWithText("split.apk", substring = true).assertExists()
         ui.onNodeWithText("Overview").performClick()
         ui.onNodeWithText("Cancel operation").assertExists()
         releaseTransfer.complete(Unit)
@@ -259,6 +264,9 @@ class BackupFlowTest {
         ui.waitUntil(10000) {
             ui.onAllNodesWithText("Completed with warnings").fetchSemanticsNodes().isNotEmpty()
         }
+        ui.onNodeWithText("Verified", substring = false).assertExists()
+        ui.onNodeWithText("Show diagnostic log").performClick()
+        ui.onAllNodesWithText("Signing certificate unverified", substring = true)[0].assertExists()
         val snapshot = tmp.root.listFiles()!!.single { it.name.startsWith("backup-") }
         Assert.assertEquals(1, previews.get())
         Assert.assertEquals(2, snapshot.listFiles()!!.count { it.extension == "apk" })

@@ -9,7 +9,7 @@ import androidx.compose.ui.unit.dp
 import java.nio.file.Path
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.update
+import local.androidbackup.core.ExecutionStatus
 import local.androidbackup.restore.*
 
 internal class RestoreWizard {
@@ -19,13 +19,15 @@ internal class RestoreWizard {
     private var review by mutableStateOf<List<Assessment>?>(null)
     private val choices = mutableStateMapOf<String, Decision>()
     private val progress = MutableStateFlow<RestoreProgress?>(null)
-    private val results = MutableStateFlow(emptyList<ItemResult>())
+    private var queue by mutableStateOf<ExecutionQueue?>(null)
     private var job by mutableStateOf<Job?>(null)
     val busy
         get() = job != null
 
     private var message by mutableStateOf("")
-    private var finished by mutableStateOf(false)
+    private val finished
+        get() = queue != null
+
     private var startedAt by mutableLongStateOf(0L)
     private val steps = listOf("Backup", "Select items", "Review", "Restore", "Results")
 
@@ -39,9 +41,11 @@ internal class RestoreWizard {
                     action()
                 } catch (cancel: CancellationException) {
                     message = "Cancelled. Review the target again before retrying."
+                    queue?.finish(ExecutionStatus.CANCELLED, "Restore cancelled")
                     throw cancel
                 } catch (failure: Exception) {
                     message = failure.message ?: "Restore operation failed."
+                    queue?.finish(ExecutionStatus.FAILED, "Error • $message")
                 } finally {
                     if (finished && message.isNotBlank()) {
                         progress.value?.let { last ->
@@ -66,20 +70,22 @@ internal class RestoreWizard {
             val source = snapshot
             val plan = review
             if (message.isNotBlank()) Notice(message)
-            if (finished) {
-                val recorded by results.collectAsState()
+            val execution = queue
+            if (execution != null) {
+                val state by execution.state.collectAsState()
+                val verified = state.verifiedCount
+                val skipped = state.skippedCount
                 Heading(
                     when {
                         busy -> "Restoring selected items"
-                        message.isBlank() -> "Restore complete"
-                        recorded.any { it.outcome == "Verified" } -> "Partially completed"
+                        state.outcome == ExecutionStatus.VERIFIED -> "Restore complete"
+                        verified > 0 -> "Partially completed"
+                        state.outcome == ExecutionStatus.CANCELLED -> "Restore cancelled"
                         else -> "Restore stopped"
                     }
                 )
-                Detail(
-                    "${recorded.count { it.outcome == "Verified" }} verified  •  ${recorded.count { it.outcome == "Skipped" }} skipped  •  ${(plan?.size ?: 0) - recorded.size} without a verified or skipped result"
-                )
-                LazyColumn { items(recorded) { Detail("${it.outcome}  •  ${it.item}") } }
+                Detail("$verified verified  •  $skipped skipped")
+                ExecutionQueueView(execution, Modifier.weight(1f), selection::badge)
             } else if (source == null) {
                 Heading("Choose a directory backup")
                 Detail(
@@ -183,10 +189,9 @@ internal class RestoreWizard {
                         Text("Finish")
                     }
                     OutlinedButton({
-                        finished = false
+                        queue = null
                         review = null
                         message = ""
-                        results.value = emptyList()
                     }) {
                         Text("Review again")
                     }
@@ -226,14 +231,37 @@ internal class RestoreWizard {
                         Button(
                             {
                                 val decisions = choices.toMap()
-                                finished = true
+                                val execution =
+                                    ExecutionQueue(
+                                        plan.map { row ->
+                                            val item = row.item
+                                            QueueItem(
+                                                item.id,
+                                                when (item.kind) {
+                                                    Kind.APK -> QueueKind.APPLICATION
+                                                    Kind.FILE -> QueueKind.FILE
+                                                    Kind.DIRECTORY -> QueueKind.FOLDER
+                                                },
+                                                item.parts.sumOf { it.part.size },
+                                                if (item.kind == Kind.APK)
+                                                    item.parts.map {
+                                                        QueueComponent(it.part.path, it.part.size)
+                                                    }
+                                                else emptyList(),
+                                            )
+                                        },
+                                        "Restore",
+                                    )
+                                queue = execution
                                 run(scope) {
                                     engine.execute(
                                         plan,
                                         decisions,
                                         { progress.value = it },
-                                        { item -> results.update { it + item } },
+                                        {},
+                                        execution::accept,
                                     )
+                                    execution.finish(ExecutionStatus.VERIFIED, "Restore finished")
                                 }
                             },
                             enabled = enabled && choices.values.any { it != Decision.SKIP },
@@ -285,9 +313,8 @@ internal class RestoreWizard {
         selection.reset()
         assessments = emptyMap()
         review = null
-        finished = false
+        queue = null
         choices.clear()
         message = ""
-        results.value = emptyList()
     }
 }

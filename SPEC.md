@@ -74,6 +74,8 @@ During setup and configuration, show the current wizard step, step number/total,
 
 During execution, switch to actual overall and current-item progress, phase, package/file, completed/remaining counts, bytes transferred, expected size if known, transfer speed, elapsed time, ETA if calculable, cancellation and expandable diagnostics. Use indeterminate progress when totals are unknown; no invented percentages or ETAs. Distinguish a file transfer finishing from the overall operation completing. Verification is a visible, real phase.
 
+During backup and restore execution, show the reviewed items in the main content area. Show available app labels and icons, package IDs, sizes and expandable APK components. Follow the active item by default and offer manual scrolling. Drive status and progress from the engine. Keep item results and the timestamped diagnostic log available on the result screen after completion, failure or cancellation. Distinguish a verified staged component from a committed backup item.
+
 ## 4. First launch and ADB setup
 
 Search the system PATH, configured Android SDK locations, common SDK directories, application-managed Platform Tools directory and a previously selected custom executable. Validate the executable and version. Prefer a user-configurable system or managed installation.

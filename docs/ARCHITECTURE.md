@@ -30,3 +30,7 @@ The selector and review load labels and supported raster icons lazily. The inspe
 ## Directory restore
 
 The desktop restore wizard retains the selection, reviewed decisions and results in the inspected session. The foundation importer checks version 1 snapshots and emits package, file and directory items. RestoreEngine uses the existing transport-bound BackupSource to validate the target profile and inspect installed APKs. Review reads the target without writing. After confirmation, execution freezes the selected payload bytes in temporary storage, revalidates target state, installs APKs before shared files, and reads back the results. Cancellation and retries return through review.
+
+## Execution presentation
+
+The two engines emit structured item milestones alongside their existing overall progress callbacks. The desktop reduces these milestones into per-item and per-component state and a bounded diagnostic log. Queued labels describe the reviewed selection. Verified labels come from a published backup or verified target readback. Backup component status separately records verified staging and reuse. The queue and log are local to the current execution and retain their results through the results screen.

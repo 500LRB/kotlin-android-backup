@@ -1,5 +1,11 @@
 # Implementation status
 
+## 2026-12-02 · Live execution queues
+
+Backup and Restore share an execution queue with item status, expandable components, optional following of the active item and an expandable diagnostic log. Backup shows transfer progress, snapshot verification, staged-file reuse and signing warnings from the engine. Restore shows staging, installation or file transfer, and target verification using the same queue. Both keep the persistent progress and cancellation controls. The current run’s item results and log stay in the workflow after completion, failure or user cancellation, until the user leaves the results or starts a fresh review.
+
+The log records phase changes, warnings and errors with local timestamps. It retains the latest 400 entries to bound memory. The operation queue uses the existing APK presentation cache and falls back to package IDs and a generic icon when artwork is unavailable. Backup marks an item verified after snapshot commit. Restore marks an item verified after target readback. A cancelled backup can show verified staged components before a later run publishes the snapshot. All 49 Linux tests passed. The tests cover cancellation and reuse events, integrity failures, APK rows, auto-follow, and diagnostic retention. Physical-device and Windows execution remain unverified.
+
 ## 2026-12-01 · Restore selection and device setup
 
 Restore shares Backup’s category headers, selection controls and APK presentation. Imported items retain their manifest category and version. Expand categories to select individual items, use category checkboxes, filter by name or path and sort by name, identifier, size or version. Reviews show the existing compatibility results and conflict decisions. The folder selection, APK fallback artwork and existing verification rules apply to version 1 snapshots.

@@ -167,7 +167,10 @@ class RestoreFlowTest {
         ui.waitUntil(10000) {
             ui.onAllNodesWithText("Restore complete").fetchSemanticsNodes().isNotEmpty()
         }
-        ui.onNodeWithText("Verified  •  Documents/empty").assertExists()
+        ui.onNodeWithText("Documents/empty").assertExists()
+        ui.onNodeWithText("Verified", substring = false).assertExists()
+        ui.onNodeWithText("Show diagnostic log").performClick()
+        ui.onNodeWithText("Verifying directory", substring = true).assertExists()
         assertTrue(created.get())
     }
 }

@@ -10,6 +10,8 @@ import java.nio.file.Path
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import local.androidbackup.backup.*
+import local.androidbackup.core.ExecutionEvent
+import local.androidbackup.core.ExecutionStatus
 import local.androidbackup.core.Inspection
 
 internal fun selectionRoots(items: Collection<Choice>): List<Choice> {
@@ -38,9 +40,11 @@ internal class BackupWorkflow(val source: BackupSource, private val info: Inspec
         destination: Path,
         plan: BackupPlan,
         status: (TransferStatus) -> Unit,
+        event: (ExecutionEvent) -> Unit,
     ): BackupResult {
         source.validate()
-        return DirectoryBackup().write(destination, plan, source::copy, source::inspect, status)
+        return DirectoryBackup()
+            .write(destination, plan, source::copy, source::inspect, status, event)
     }
 }
 
@@ -58,6 +62,8 @@ internal fun BackupContent(
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var result by remember { mutableStateOf<BackupResult?>(null) }
+    var queue by remember { mutableStateOf<ExecutionQueue?>(null) }
+    val reviewBadges = remember { mutableStateMapOf<String, AppBadge>() }
     var job by remember { mutableStateOf<Job?>(null) }
     val events = remember { MutableStateFlow<TransferStatus?>(null) }
     val progress by events.collectAsState()
@@ -81,22 +87,91 @@ internal fun BackupContent(
             }
     }
     var executing by remember { mutableStateOf(false) }
+
+    fun startBackup(plan: BackupPlan) {
+        val execution =
+            ExecutionQueue(
+                plan.items.map { item ->
+                    QueueItem(
+                        item.choice.id,
+                        when {
+                            item.choice.isApp -> QueueKind.APPLICATION
+                            item.choice.directory -> QueueKind.FOLDER
+                            else -> QueueKind.FILE
+                        },
+                        item.parts.sumOf { it.size },
+                        item.parts.map { QueueComponent(it.path, it.size) } +
+                            item.directories
+                                .filterNot { it == item.choice.id }
+                                .map { QueueComponent(it, null) },
+                    )
+                },
+                "Backup",
+            )
+        queue = execution
+        result = null
+        executing = true
+        runTask {
+            try {
+                val saved =
+                    flow.execute(
+                        requireNotNull(destination),
+                        plan,
+                        { events.value = it },
+                        execution::accept,
+                    )
+                result = saved
+                execution.finish(
+                    ExecutionStatus.VERIFIED,
+                    if (saved.warnings.isEmpty()) "Snapshot committed"
+                    else "Snapshot committed with warnings",
+                )
+            } catch (cancelled: CancellationException) {
+                execution.finish(
+                    ExecutionStatus.CANCELLED,
+                    "Backup cancelled • Verified staged files may be reused",
+                )
+                throw cancelled
+            } catch (failure: Exception) {
+                execution.finish(
+                    ExecutionStatus.FAILED,
+                    "Error • ${failure.message ?: "Backup failed"}",
+                )
+                throw failure
+            } finally {
+                executing = false
+            }
+        }
+    }
     layout(
         {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Detail(
                     "Device ${flow.source.session.serial}  •  Android user ${flow.source.user}  •  Standard ADB"
                 )
-                if (executing) {
-                    Heading("Creating directory backup")
-                    Detail(destination.toString())
-                } else if (result != null) {
+                val execution = queue
+                if (execution != null) {
+                    val state by execution.state.collectAsState()
+                    val saved = result
                     Heading(
-                        if (result!!.warnings.isEmpty()) "Completed and verified"
-                        else "Completed with warnings"
+                        when {
+                            executing -> "Creating directory backup"
+                            saved != null && saved.warnings.isEmpty() -> "Completed and verified"
+                            saved != null -> "Completed with warnings"
+                            state.outcome == ExecutionStatus.CANCELLED -> "Backup cancelled"
+                            else -> "Backup failed"
+                        }
                     )
-                    Text(result!!.directory.toString())
-                    result!!.warnings.take(5).forEach { Detail(it) }
+                    Detail(saved?.directory?.toString() ?: destination.toString())
+                    if (state.warningCount > 0)
+                        Detail("${state.warningCount} warning(s) in diagnostic log")
+                    ExecutionQueueView(execution, Modifier.weight(1f)) { id ->
+                        reviewBadges[id]
+                            ?: review
+                                ?.items
+                                ?.firstOrNull { it.choice.id == id }
+                                ?.let { selection.badge(it.choice) }
+                    }
                 } else if (review == null) {
                     selection.Content(flow, busy, Modifier.weight(1f)) { items ->
                         runTask { for (item in items) selection.describe(flow, item) }
@@ -123,6 +198,7 @@ internal fun BackupContent(
                                                 FileInfo(it.path, it.size, it.modifiedSeconds)
                                             },
                                         )
+                                    badge?.let { reviewBadges[item.choice.id] = it }
                                 }
                             ReviewItem(item, badge)
                         }
@@ -138,7 +214,7 @@ internal fun BackupContent(
                 } else {
                     val step =
                         when {
-                            result != null -> 4
+                            queue != null -> 4
                             review != null -> 2
                             else -> 1
                         }
@@ -162,8 +238,17 @@ internal fun BackupContent(
                         if (busy) {
                             Detail("Reading device…")
                             TextButton({ job?.cancel() }) { Text("Cancel operation") }
-                        } else if (result != null) Button(close) { Text("Finish") }
-                        else {
+                        } else if (queue != null) {
+                            if (result == null)
+                                OutlinedButton({
+                                    queue = null
+                                    review = null
+                                    message = ""
+                                }) {
+                                    Text("Review again")
+                                }
+                            Button(close) { Text("Finish") }
+                        } else {
                             TextButton(close) { Text("Cancel") }
                             OutlinedButton({ review = null }, enabled = review != null) {
                                 Text("Back")
@@ -179,20 +264,7 @@ internal fun BackupContent(
                                     Text("Review ${selection.selected.size} selected items")
                                 }
                             } else
-                                Button({
-                                    val plan = review!!
-                                    executing = true
-                                    runTask {
-                                        try {
-                                            result =
-                                                flow.execute(destination!!, plan) {
-                                                    events.value = it
-                                                }
-                                        } finally {
-                                            executing = false
-                                        }
-                                    }
-                                }) {
+                                Button({ startBackup(requireNotNull(review)) }) {
                                     Text("Confirm and back up")
                                 }
                         }

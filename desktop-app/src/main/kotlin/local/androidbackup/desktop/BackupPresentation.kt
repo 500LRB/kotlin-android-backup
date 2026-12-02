@@ -66,14 +66,12 @@ internal fun ReviewItem(item: Capture, badge: AppBadge?) {
 
 @Composable
 internal fun OperationBar(status: TransferStatus?, cancel: () -> Unit) {
-    var diagnostics by remember { mutableStateOf(false) }
     val verifying =
         status?.phase?.let { it.startsWith("Verifying") || it.startsWith("Rechecking") } == true
     WizardSteps(backupSteps, current = 2)
     Row(verticalAlignment = Alignment.CenterVertically) {
         Heading("Step 3 of 4  •  " + if (verifying) "Verification" else "Backup in progress")
         Spacer(Modifier.weight(1f))
-        TextButton({ diagnostics = !diagnostics }) { Text("Diagnostics") }
         TextButton(cancel) { Text("Cancel operation") }
     }
     if (status == null) {
@@ -115,7 +113,6 @@ internal fun OperationBar(status: TransferStatus?, cancel: () -> Unit) {
             )
             .joinToString("  •  ")
     )
-    if (diagnostics) Detail("${status.phase}  •  ${status.item}")
 }
 
 @Composable
