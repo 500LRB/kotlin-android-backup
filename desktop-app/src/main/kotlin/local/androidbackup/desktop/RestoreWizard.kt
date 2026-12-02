@@ -14,7 +14,8 @@ import local.androidbackup.restore.*
 
 internal class RestoreWizard {
     private var snapshot by mutableStateOf<Snapshot?>(null)
-    private var selected by mutableStateOf(emptySet<String>())
+    private val selection = RestoreSelection()
+    private var assessments by mutableStateOf<Map<String, Assessment>>(emptyMap())
     private var review by mutableStateOf<List<Assessment>?>(null)
     private val choices = mutableStateMapOf<String, Decision>()
     private val progress = MutableStateFlow<RestoreProgress?>(null)
@@ -101,25 +102,7 @@ internal class RestoreWizard {
                 }
             } else if (plan == null) {
                 Detail("Snapshot ${source.id}  •  Source user ${source.sourceUser}")
-                Row {
-                    TextButton({ selected = source.items.map { it.id }.toSet() }, enabled = !busy) {
-                        Text("Select all")
-                    }
-                    TextButton({ selected = emptySet() }, enabled = !busy) {
-                        Text("Clear selection")
-                    }
-                }
-                LazyColumn {
-                    items(source.items, key = { it.id }) { item ->
-                        val size = formatSize(item.parts.sumOf { it.part.size })
-                        Toggle(
-                            "${item.kind.name.lowercase()}  •  ${item.id}  •  $size",
-                            item.id in selected,
-                        ) {
-                            if (!busy) selected = if (it) selected + item.id else selected - item.id
-                        }
-                    }
-                }
+                selection.Content(source, assessments, !busy, Modifier.weight(1f))
             } else {
                 Heading("Review target changes")
                 Detail(
@@ -128,7 +111,7 @@ internal class RestoreWizard {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(plan, key = { it.item.id }) { row ->
                         Panel {
-                            Heading(row.item.id)
+                            selection.ItemDetails(row.item, row)
                             Detail(row.reason)
                             Row {
                                 row.options.forEach { option ->
@@ -226,15 +209,16 @@ internal class RestoreWizard {
                     if (source != null && plan == null)
                         Button(
                             {
-                                val items = source.items.filter { it.id in selected }
+                                val items = source.items.filter { it.id in selection.selected }
                                 run(scope) {
                                     val assessed = engine.review(items) { progress.value = it }
                                     choices.clear()
                                     assessed.forEach { choices[it.item.id] = it.options.first() }
+                                    assessments = assessed.associateBy { it.item.id }
                                     review = assessed
                                 }
                             },
-                            enabled = enabled && selected.isNotEmpty(),
+                            enabled = enabled && selection.selected.isNotEmpty(),
                         ) {
                             Text("Check compatibility")
                         }
@@ -298,7 +282,8 @@ internal class RestoreWizard {
 
     private fun reset() {
         snapshot = null
-        selected = emptySet()
+        selection.reset()
+        assessments = emptyMap()
         review = null
         finished = false
         choices.clear()

@@ -121,7 +121,7 @@ private val categories =
         ),
     )
 
-private enum class Sort(val label: String) {
+internal enum class Sort(val label: String) {
     NAME("Name"),
     PACKAGE("Package ID or path"),
     SIZE("Size"),
@@ -305,10 +305,13 @@ internal class BackupSelection {
                                 else -> Availability.UNKNOWN
                             }
                         CategoryHeader(
-                            category,
-                            availability,
+                            category.label,
+                            Capability(category.access, availability, category.limitation),
+                            key != null,
                             open,
-                            inventory,
+                            inventory?.error
+                                ?: if (open && inventory == null) "Reading device…"
+                                else category.limitation,
                             checked.size,
                             estimate(checked),
                             state,
@@ -403,11 +406,12 @@ internal class BackupSelection {
 }
 
 @Composable
-private fun CategoryHeader(
-    category: BackupCategory,
-    availability: Availability,
+internal fun CategoryHeader(
+    label: String,
+    capability: Capability,
+    implemented: Boolean,
     open: Boolean,
-    inventory: InventoryResult?,
+    description: String,
     count: Int,
     estimate: String,
     state: ToggleableState,
@@ -415,7 +419,6 @@ private fun CategoryHeader(
     toggle: () -> Unit,
     toggleAll: () -> Unit,
 ) {
-    val implemented = category.inventory != null
     Surface(
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -433,15 +436,11 @@ private fun CategoryHeader(
                     .padding(vertical = 8.dp)
             ) {
                 Text(
-                    if (!implemented) category.label
-                    else "${if (open) "−" else "+"}  ${category.label}",
+                    if (!implemented) label else "${if (open) "−" else "+"}  ${label}",
                     style = MaterialTheme.typography.titleSmall,
                 )
-                CapabilityBadge(Capability(category.access, availability, category.limitation))
-                Detail(
-                    inventory?.error
-                        ?: if (open && inventory == null) "Reading device…" else category.limitation
-                )
+                CapabilityBadge(capability)
+                Detail(description)
             }
             if (implemented) {
                 Column(horizontalAlignment = Alignment.End) {
@@ -452,7 +451,7 @@ private fun CategoryHeader(
                                 role = Role.Checkbox,
                                 onClick = toggleAll,
                             )
-                            .semantics { contentDescription = "Select all ${category.label}" }
+                            .semantics { contentDescription = "Select all ${label}" }
                             .padding(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -525,7 +524,7 @@ private fun SelectionRow(
 }
 
 @Composable
-private fun SelectionToggle(
+internal fun SelectionToggle(
     label: String,
     description: String,
     checked: Boolean,

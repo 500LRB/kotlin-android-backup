@@ -11,6 +11,7 @@ import kotlinx.coroutines.*
 import local.androidbackup.adb.*
 import local.androidbackup.backup.*
 import local.androidbackup.core.*
+import local.androidbackup.device.resolveDevicePath
 
 enum class Decision(val label: String) {
     RESTORE("Restore"),
@@ -96,8 +97,10 @@ class RestoreEngine(
     val user: Int,
     private val installation: Installation,
     private val runner: CommandRunner,
+    private val experimentalLegacyProfile: Boolean = false,
 ) {
-    private val source = BackupSource(inspection.target, user, installation, runner)
+    private val source =
+        BackupSource(inspection.target, user, installation, runner, experimentalLegacyProfile)
     private val prefix = listOf("-t", inspection.target.transportId.toString())
     private val root = "/storage/emulated/$user"
 
@@ -105,6 +108,11 @@ class RestoreEngine(
         runner.execute(Command(installation.path, prefix + args, timeoutMs = 600_000)).checked()
 
     private suspend fun shell(vararg args: String) = adb("shell", *args)
+
+    private suspend fun canonical(path: String) =
+        resolveDevicePath(quote(path), experimentalLegacyProfile) { args ->
+            runner.execute(Command(installation.path, prefix + "shell" + args))
+        }
 
     private suspend fun state(path: String): String {
         val p = quote(path)
@@ -124,7 +132,7 @@ class RestoreEngine(
         }
 
     private suspend fun parents(relative: String, create: Boolean) {
-        require(shell("realpath", quote(root)) == root) { "Target profile storage is unavailable." }
+        require(canonical(root) == root) { "Target profile storage is unavailable." }
         var parent = root
         for (component in relative.split('/').dropLast(1)) {
             parent += "/$component"
@@ -133,7 +141,7 @@ class RestoreEngine(
                 "dir" -> Unit
                 else -> error("Unsafe target parent: $parent")
             }
-            require(shell("realpath", quote(parent)) == parent) { "Target parent changed." }
+            require(canonical(parent) == parent) { "Target parent changed." }
         }
     }
 
@@ -393,7 +401,7 @@ class RestoreEngine(
                             val path = "$root/${item.id}"
                             shell("mkdir", "-p", quote(path))
                             phase("Verifying directory")
-                            require(state(path) == "dir" && shell("realpath", quote(path)) == path)
+                            require(state(path) == "dir" && canonical(path) == path)
                         }
                         Kind.FILE -> {
                             val path =

@@ -23,6 +23,8 @@ data class RestoreItem(
     val version: Long? = null,
     val abi: String? = null,
     val splits: Set<String>? = null,
+    val category: String = "",
+    val versionName: String? = null,
 )
 
 data class Snapshot(val id: UUID, val sourceUser: Int, val items: List<RestoreItem>)
@@ -108,7 +110,7 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
             }
             val dirs = item.strings("directories")
             require(!app || dirs.isEmpty())
-            dirs.forEach { add(RestoreItem(relative(it), Kind.DIRECTORY)) }
+            dirs.forEach { add(RestoreItem(relative(it), Kind.DIRECTORY, category = category)) }
             val parts =
                 item.getValue("parts").jsonArray.mapIndexed { j, value ->
                     val obj = value.jsonObject
@@ -149,13 +151,15 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
                         item.optional("versionCode")?.toLong(),
                         item.optional("primaryAbi"),
                         splits?.toSet(),
+                        category,
+                        item.optional("versionName"),
                     )
                 )
             } else
                 parts.forEach {
                     val path = relative(it.part.path)
                     require(path.contains('/')) { "A storage category cannot be a file." }
-                    add(RestoreItem(path, Kind.FILE, listOf(it)))
+                    add(RestoreItem(path, Kind.FILE, listOf(it), category = category))
                 }
         }
         require(entries.isNotEmpty()) { "Empty snapshot." }

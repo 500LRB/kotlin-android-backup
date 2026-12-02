@@ -18,6 +18,8 @@ class InspectionTest {
         var rootReply = Reply(1, "", "Permission denied")
         var suLookup = Reply(0, "/system/bin/su", "")
         var rootTimesOut = false
+        var api = ""
+        var legacyUserReport: String? = null
         var inventory = "FIRST device transport_id:1\nSECOND device transport_id:17"
         override suspend fun execute(request: Command): Reply {
             val args = request.args
@@ -29,7 +31,14 @@ class InspectionTest {
                 "get-serialno" -> ok(serial)
                 "features" -> ok("shell_v2\nstat_v2")
                 "shell getprop ro.product.model" -> ok("Test phone")
-                "shell am get-current-user" -> ok(user).also { if (switchUser) user = "11" }
+                "shell getprop ro.build.version.sdk" -> ok(api)
+                "shell getprop ro.product.cpu.abi" -> ok("armeabi-v7a")
+                "shell getprop ro.product.cpu.abi2" -> ok("armeabi")
+                "shell am get-current-user" -> if (legacyUserReport != null) Reply(1, "", "Unknown command")
+                    else ok(user).also { if (switchUser) user = "11" }
+                "shell dumpsys activity activities" -> ok(legacyUserReport.orEmpty()).also {
+                    if (switchUser) legacyUserReport = "mCurrentUser=11"
+                }
                 "shell pm list users" -> ok("Users:\n UserInfo{10:Work:30}")
                 "shell pm list packages --user 10" -> ok("package:local.app\npackage:local.two")
                 "shell dumpsys battery" -> ok("level: 32\n scale: 64")
@@ -44,10 +53,47 @@ class InspectionTest {
         fun bridge() = AndroidBridge(Installation(Path.of("adb"), "1.0.41", null), this)
     }
 
+    @Test fun legacyInspectionRequiresOptInAndNeverGuessesTheActiveProfile() = runBlocking {
+        val phone = Phone().apply { api = "22"; legacyUserReport = "mCurrentUser=10" }
+        assertThrows(AdbFailure::class.java) { runBlocking { phone.bridge().inspect(target, false) {} } }
+        val info = phone.bridge().inspect(target, false, experimentalLegacy = true) {}
+        assertEquals("10", info.fields["Current user"])
+        assertEquals("armeabi-v7a, armeabi", info.fields["CPU ABIs"])
+        assertTrue(info.warnings.any { it.contains("inspection only") })
+        phone.api = "23"
+        phone.legacyUserReport = "mCurrentUser=10\nmCurrentUser=11"
+        assertNull(phone.bridge().inspect(target, false, experimentalLegacy = true) {}.fields["Current user"])
+        phone.legacyUserReport = "mCurrentUser=10"
+        phone.switchUser = true
+        assertThrows(SessionLost::class.java) {
+            runBlocking { phone.bridge().inspect(target, false, experimentalLegacy = true) {} }
+        }
+        phone.api = "24"
+        phone.switchUser = false
+        phone.commands.clear()
+        assertNull(phone.bridge().inspect(target, false, experimentalLegacy = true) {}.fields["Current user"])
+        assertFalse(phone.commands.any { "activities" in it })
+    }
+
+    @Test fun canonicalPathFallbackIsOptInAndPreservesTheReportedPath() = runBlocking {
+        val calls = mutableListOf<List<String>>()
+        suspend fun shell(args: List<String>): Reply {
+            calls += args
+            return if (args.first() == "realpath") Reply(127, "", "not found")
+                else Reply(0, "/outside", "")
+        }
+        assertThrows(AdbFailure::class.java) {
+            runBlocking { resolveDevicePath("'/expected'", false, ::shell) }
+        }
+        assertEquals(listOf(listOf("realpath", "'/expected'")), calls)
+        assertEquals("/outside", resolveDevicePath("'/expected'", true, ::shell))
+        assertEquals(listOf("readlink", "-f", "'/expected'"), calls.last())
+    }
+
     @Test fun nonRootInspectionIsAlwaysBoundAndDoesNotPrompt() = runBlocking {
         val phone = Phone()
         val progress = mutableListOf<ProbeProgress>()
-        val info = phone.bridge().inspect(target, false, progress::add)
+        val info = phone.bridge().inspect(target, false, progress = progress::add)
         assertEquals(RootState.UNCHECKED, info.root)
         assertFalse(phone.commands.any { "-c" in it })
         assertEquals("50%", info.fields["Battery"])

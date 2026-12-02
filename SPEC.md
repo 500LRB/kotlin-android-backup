@@ -82,6 +82,10 @@ If missing or incompatible, explain why and offer manual selection or download o
 
 Provide actionable diagnostics for missing executables, permission errors, incompatible versions, server conflicts, Linux USB/udev issues, Windows drivers and device communication failures. Do not run the entire app as root or administrator. Never apply privileged host configuration changes without explicit user action.
 
+When ADB is already validated, **Set up a device** opens Connected devices directly. Successful inspection completes setup and returns to the normal status bar with a device-ready state. Setup launched from Backup or Restore returns to that workflow when the required profile is verified.
+
+**Experimental legacy Android support** is a persistent, disabled-by-default option for Android 6.0 and earlier. Compatibility queries may fall back to older ABI properties and explicit current-user reports. Where supported, an equivalent canonical path command may substitute for an unavailable command. Preserve the same authorization, transport identity, current-profile and integrity requirements. Android versions earlier than 6.0 are limited to experimental inspection. Clearly identify unsupported functions and distinguish fixture coverage from hardware compatibility.
+
 ## 5. Device discovery, selection and authorization
 
 Automatically discover multiple devices and refresh their status. A dedicated selection page displays manufacturer, model/marketing name if known, Android version/API, serial or connection identifier, USB/wireless method, authorization, root, companion, battery and available storage as accessible.
@@ -222,6 +226,8 @@ Before any execution, show source device, transport, Android/profile, root and c
 11. Display final results.
 
 Support original-device restoration and migration to compatible devices; do not assume full portability. Allow granular restore of applications, files and supported provider data/settings. Provide a dry-run preview with no writes to the target.
+
+Use expandable snapshot categories with per-category bulk selection and a mixed state when only some items are selected. Show selected counts and sizes. Display available APK labels and icons alongside package IDs and versions, with generic fallbacks for missing metadata. Support search and sorting, and distinguish unassessed compatibility from reviewed availability.
 
 ### 11.1 Compatibility analysis
 
