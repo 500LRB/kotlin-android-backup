@@ -5,6 +5,8 @@ import java.nio.file.Path
 import java.security.MessageDigest
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
+import local.androidbackup.core.ExecutionEvent
+import local.androidbackup.core.ExecutionStatus
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -29,7 +31,8 @@ class DirectoryBackupTest {
     private suspend fun write(
         copy: suspend (Part, Path, (Long) -> Unit) -> Unit,
         check: suspend (Choice) -> Capture = { item },
-    ) = DirectoryBackup().write(root, plan, copy, check) {}
+        event: (ExecutionEvent) -> Unit = {},
+    ) = DirectoryBackup().write(root, plan, copy, check, {}, event)
 
     private fun committed() = root.toFile().listFiles()!!.count { it.name.startsWith("backup-") }
 
@@ -58,23 +61,47 @@ class DirectoryBackupTest {
 
     @Test
     fun cancelledSnapshotCanReuseOnlyPreviouslyVerifiedParts() = runBlocking {
+        val events = mutableListOf<ExecutionEvent>()
         val cancelled =
             runCatching {
-                    write({ part, file, _ ->
-                        if (part.path.endsWith("config.apk"))
-                            throw CancellationException("Cancelled")
-                        Files.write(file, bytes)
-                    })
+                    write(
+                        { part, file, _ ->
+                            if (part.path.endsWith("config.apk"))
+                                throw CancellationException("Cancelled")
+                            Files.write(file, bytes)
+                        },
+                        event = events::add,
+                    )
                 }
                 .exceptionOrNull()
         assertTrue(cancelled is CancellationException)
         assertEquals(0, committed())
+        assertTrue(
+            events.any {
+                it.component == item.parts.first().path && it.status == ExecutionStatus.VERIFIED
+            }
+        )
+        assertEquals(ExecutionStatus.CANCELLED, events.last().status)
+        assertEquals(item.parts.last().path, events.last().component)
+        assertFalse(events.any { it.component == null && it.status == ExecutionStatus.VERIFIED })
         val copied = mutableListOf<String>()
-        write({ part, file, _ ->
-            copied.add(part.path)
-            Files.write(file, bytes)
-        })
+        events.clear()
+        write(
+            { part, file, _ ->
+                copied.add(part.path)
+                Files.write(file, bytes)
+            },
+            event = events::add,
+        )
         assertEquals(listOf(item.parts.last().path), copied)
+        assertTrue(
+            events.any {
+                it.component == item.parts.first().path && it.status == ExecutionStatus.REUSED
+            }
+        )
+        assertTrue(events.any { it.warning?.contains("Signing certificate") == true })
+        assertEquals(ExecutionStatus.VERIFIED, events.last().status)
+        assertNull(events.last().component)
     }
 
     @Test
@@ -94,18 +121,28 @@ class DirectoryBackupTest {
 
     @Test
     fun corruptionAndChangedSplitListsPreventPublication() = runBlocking {
+        val events = mutableListOf<ExecutionEvent>()
         assertTrue(
-            runCatching { write({ _, file, _ -> Files.write(file, ByteArray(4)) }) }.isFailure
+            runCatching {
+                    write({ _, file, _ -> Files.write(file, ByteArray(4)) }, event = events::add)
+                }
+                .isFailure
         )
+        assertEquals(ExecutionStatus.FAILED, events.last().status)
+        assertEquals(item.parts.first().path, events.last().component)
+        events.clear()
         assertTrue(
             runCatching {
                     write(
                         { _, file, _ -> Files.write(file, bytes) },
                         { item.copy(parts = item.parts.take(1)) },
+                        events::add,
                     )
                 }
                 .isFailure
         )
+        assertEquals(ExecutionStatus.FAILED, events.last().status)
+        assertNull(events.last().component)
         assertEquals(0, committed())
     }
 

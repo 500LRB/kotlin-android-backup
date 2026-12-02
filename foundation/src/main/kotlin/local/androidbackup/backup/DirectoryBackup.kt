@@ -8,6 +8,8 @@ import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
+import local.androidbackup.core.ExecutionEvent
+import local.androidbackup.core.ExecutionStatus
 
 data class BackupPlan(
     val serial: String,
@@ -129,6 +131,15 @@ class DirectoryBackup {
         copy: suspend (Part, Path, (Long) -> Unit) -> Unit,
         recheck: suspend (Choice) -> Capture,
         progress: (TransferStatus) -> Unit,
+    ): BackupResult = write(destination, plan, copy, recheck, progress, {})
+
+    suspend fun write(
+        destination: Path,
+        plan: BackupPlan,
+        copy: suspend (Part, Path, (Long) -> Unit) -> Unit,
+        recheck: suspend (Choice) -> Capture,
+        progress: (TransferStatus) -> Unit,
+        event: (ExecutionEvent) -> Unit,
     ): BackupResult =
         withContext(Dispatchers.IO) {
             require(
@@ -236,6 +247,8 @@ class DirectoryBackup {
                                 )
                             )
                         }
+                        var currentItem: String? = null
+                        var currentPart: String? = null
                         try {
                             var needed = 0L
                             for ((i, c) in plan.items.withIndex()) for ((j, p) in
@@ -252,14 +265,33 @@ class DirectoryBackup {
                                 "Insufficient space for the selected files."
                             }
                             for ((i, c) in plan.items.withIndex()) {
+                                currentItem = c.choice.id
                                 val packageSigners = mutableSetOf<List<String>>()
                                 for ((j, p) in c.parts.withIndex()) {
+                                    currentPart = p.path
+                                    fun milestone(
+                                        status: ExecutionStatus,
+                                        phase: String,
+                                        warning: String? = null,
+                                    ) =
+                                        event(
+                                            ExecutionEvent(
+                                                c.choice.id,
+                                                status,
+                                                phase,
+                                                p.path,
+                                                warning = warning,
+                                            )
+                                        )
                                     val name = objectName(i, j, c)
                                     val saved = cache.resolve(name)
                                     entries[p.path] = "Checking staged content"
                                     checkpoint("In progress")
                                     report("Checking staged file", p.path, done)
-                                    if (!verified(saved, p)) {
+                                    milestone(ExecutionStatus.VERIFYING, "Checking staged file")
+                                    val reused = verified(saved, p)
+                                    if (!reused) {
+                                        milestone(ExecutionStatus.TRANSFERRING, "Starting transfer")
                                         require(Files.getFileStore(root).usableSpace >= p.size) {
                                             "Insufficient destination space."
                                         }
@@ -273,16 +305,31 @@ class DirectoryBackup {
                                                     if (seconds >= 0.25)
                                                         (n / seconds).toLong().takeIf { it > 0 }
                                                     else null
+                                                event(
+                                                    ExecutionEvent(
+                                                        c.choice.id,
+                                                        ExecutionStatus.TRANSFERRING,
+                                                        "Transferring",
+                                                        p.path,
+                                                        n,
+                                                        p.size,
+                                                    )
+                                                )
                                                 report(
                                                     "Transferring",
                                                     p.path,
                                                     done + n,
                                                     rate,
                                                     rate?.let { (p.size - n) / it },
-                                                    n, p.size,
+                                                    n,
+                                                    p.size,
                                                 )
                                             }
                                             report("Verifying transfer", p.path, done + p.size)
+                                            milestone(
+                                                ExecutionStatus.VERIFYING,
+                                                "Verifying transfer",
+                                            )
                                             require(verified(tmp, p)) {
                                                 "Size or SHA-256 mismatch for ${p.path}"
                                             }
@@ -295,6 +342,11 @@ class DirectoryBackup {
                                             Files.deleteIfExists(tmp)
                                         }
                                     }
+                                    if (reused)
+                                        milestone(
+                                            ExecutionStatus.REUSED,
+                                            "Reusing verified staged file",
+                                        )
                                     val file = output.resolve(name)
                                     created.add(file)
                                     try {
@@ -305,6 +357,7 @@ class DirectoryBackup {
                                         Files.copy(saved, file)
                                     }
                                     report("Verifying snapshot", p.path, done + p.size)
+                                    milestone(ExecutionStatus.VERIFYING, "Verifying snapshot")
                                     require(verified(file, p)) {
                                         "Final verification failed for ${p.path}"
                                     }
@@ -312,26 +365,46 @@ class DirectoryBackup {
                                         val fingerprints = signingCertificates(file)
                                         signatures[name] =
                                             JsonArray(fingerprints.map(::JsonPrimitive))
-                                        if (fingerprints.isEmpty())
-                                            warnings +=
-                                                "Signing certificate unverified for ${p.path}"
-                                        else packageSigners.add(fingerprints)
+                                        if (fingerprints.isEmpty()) {
+                                            val warning = "Signing certificate unverified"
+                                            warnings += "$warning for ${p.path}"
+                                            milestone(
+                                                ExecutionStatus.VERIFYING,
+                                                "Checking APK signature",
+                                                warning,
+                                            )
+                                        } else packageSigners.add(fingerprints)
                                     }
                                     done += p.size
                                     completed++
                                     entries[p.path] = "Verified"
                                     checkpoint("In progress")
+                                    milestone(
+                                        if (reused) ExecutionStatus.REUSED
+                                        else ExecutionStatus.VERIFIED,
+                                        "Snapshot copy verified",
+                                    )
                                 }
+                                currentPart = null
                                 require(packageSigners.size <= 1) {
                                     "APK components have different signing certificates."
                                 }
                             }
                             for (item in plan.items) {
+                                currentItem = item.choice.id
+                                event(
+                                    ExecutionEvent(
+                                        item.choice.id,
+                                        ExecutionStatus.VERIFYING,
+                                        "Rechecking source",
+                                    )
+                                )
                                 report("Rechecking source", item.choice.id, done)
                                 require(recheck(item.choice) == item) {
                                     "Source changed. Review a fresh plan."
                                 }
                             }
+                            currentItem = null
                             val manifest =
                                 JsonObject(
                                     content +
@@ -357,9 +430,30 @@ class DirectoryBackup {
                             currentCoroutineContext().ensureActive()
                             Files.move(output, snapshot, StandardCopyOption.ATOMIC_MOVE)
                             runCatching { checkpoint("Committed $id") }
+                            plan.items.forEach { item ->
+                                event(
+                                    ExecutionEvent(
+                                        item.choice.id,
+                                        ExecutionStatus.VERIFIED,
+                                        "Snapshot committed",
+                                    )
+                                )
+                            }
                         } catch (failure: Exception) {
                             val status =
                                 if (failure is CancellationException) "Cancelled" else "Failed"
+                            currentItem?.let {
+                                event(
+                                    ExecutionEvent(
+                                        it,
+                                        if (failure is CancellationException)
+                                            ExecutionStatus.CANCELLED
+                                        else ExecutionStatus.FAILED,
+                                        status,
+                                        currentPart,
+                                    )
+                                )
+                            }
                             runCatching { checkpoint(status) }
                                 .exceptionOrNull()
                                 ?.let(failure::addSuppressed)

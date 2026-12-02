@@ -25,6 +25,8 @@ internal class RestoreSelection {
     private var selectedOnly by mutableStateOf(false)
     private val badges = mutableStateMapOf<String, AppBadge?>()
 
+    fun badge(id: String): AppBadge? = badges[id]
+
     fun reset() {
         selected = emptySet()
         expanded = emptySet()
