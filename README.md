@@ -23,7 +23,9 @@ Run packaging on the OS and architecture you want to distribute. Use a JDK 21 th
 
 The app directory and native installers are under `desktop-app/build/compose/binaries/main/`. The installers bundle a Java runtime. Fat JARs are under `desktop-app/build/compose/jars/` and include the app, dependencies and native libraries for the build platform. Run the JAR on the matching OS and architecture using `java -jar <file>.jar` with Java 21 or later.
 
-In GitHub, open **Actions**, select a successful **Desktop build** run and download the ZIP for your system from **Artifacts**. Linux x64 has `android-backup-linux-x64-deb` and `android-backup-linux-x64-jar`. Windows x64 has `android-backup-windows-x64-msi` and `android-backup-windows-x64-jar`. Extract the ZIP before running the installer or JAR. [Compatibility matrix](docs/COMPATIBILITY.md)
+GitHub Actions runs **Desktop build** to compile and test pull requests on Linux and Windows. **Desktop packages** builds distribution packages on pushes to `main`, including merges.
+
+In GitHub, open **Actions**, select a successful **Desktop packages** run and download the ZIP for your system from **Artifacts**. Linux x64 has `android-backup-linux-x64-deb` and `android-backup-linux-x64-jar`. Windows x64 has `android-backup-windows-x64-msi` and `android-backup-windows-x64-jar`. Extract the ZIP before running the installer or JAR. [Compatibility matrix](docs/COMPATIBILITY.md)
 
 ## Inspect a device
 

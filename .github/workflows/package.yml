@@ -1,0 +1,72 @@
+name: Desktop packages
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  package:
+    name: Build packages (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x64
+            installer: deb
+          - runner: windows-2025
+            platform: windows-x64
+            installer: msi
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          check-latest: true
+          architecture: x64
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Install Debian packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes dpkg-dev fakeroot
+
+      - name: Install WiX 3.14.1 for JDK 21 jpackage
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'wix314-binaries.zip'
+          $wix = Join-Path $env:RUNNER_TEMP 'wix314'
+          Invoke-WebRequest -Uri 'https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip' -OutFile $archive
+          if ((Get-FileHash -Path $archive -Algorithm SHA256).Hash -ne '6ac824e1642d6f7277d0ed7ea09411a508f6116ba6fae0aa5f2c7daa2ff43d31') {
+            throw 'WiX archive SHA-256 mismatch.'
+          }
+          Expand-Archive -Path $archive -DestinationPath $wix
+          Add-Content -Path $env:GITHUB_PATH -Value $wix
+
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        run: ./gradlew :desktop-app:packageDeb :desktop-app:packageUberJarForCurrentOS
+
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        run: .\gradlew.bat :desktop-app:packageMsi :desktop-app:packageUberJarForCurrentOS
+
+      - name: Upload native installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-backup-${{ matrix.platform }}-${{ matrix.installer }}
+          path: desktop-app/build/compose/binaries/main/${{ matrix.installer }}/*.${{ matrix.installer }}
+          if-no-files-found: error
+
+      - name: Upload executable fat JAR
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-backup-${{ matrix.platform }}-jar
+          path: desktop-app/build/compose/jars/*.jar
+          if-no-files-found: error
