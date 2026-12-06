@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit
 open class AdbFailure(message: String) : Exception(message)
 class CommandTimeout : AdbFailure("ADB timed out. Check the device and its authorization dialog.")
 class SessionLost : AdbFailure("The selected connection changed. Refresh and select the device again.")
+class OutputLimitExceeded : AdbFailure("ADB output exceeded the inspection limit.")
 
 data class Reply(val exit: Int, val out: String, val err: String) {
     fun checked(): String {
@@ -33,7 +34,7 @@ fun interface CommandRunner {
 
 // A pairing secret is stdin only. Neither diagnostic output nor toString includes command data.
 class Command(val executable: Path, val args: List<String>, val input: String? = null, val timeoutMs: Long = 8_000,
-              val transfer: FileTransfer? = null)
+              val transfer: FileTransfer? = null, val stdoutLimit: Int? = null, val strictStdoutUtf8: Boolean = false)
 
 data class FileTransfer(val file: Path, val expectedBytes: Long, val progress: (Long) -> Unit)
 
@@ -53,7 +54,9 @@ class HostRunner(private val streamLimit: Int = 512 * 1024) : CommandRunner {
     private suspend fun runProcess(request: Command): Reply = coroutineScope {
         val process = ProcessBuilder(listOf(request.executable.toString()) + request.args).start()
         try {
-            val stdout = async(Dispatchers.IO) { if (request.transfer == null) drain(process.inputStream) else {
+            val stdout = async(Dispatchers.IO) { if (request.transfer == null) {
+                drain(process.inputStream, request.stdoutLimit ?: streamLimit, request.strictStdoutUtf8)
+            } else {
                 val transfer = request.transfer
                 java.nio.file.Files.newOutputStream(transfer.file).use { sink ->
                     val buffer = ByteArray(65536)
@@ -69,12 +72,15 @@ class HostRunner(private val streamLimit: Int = 512 * 1024) : CommandRunner {
                 }
                 ""
             } }
-            val stderr = async(Dispatchers.IO) { drain(process.errorStream) }
-            process.outputStream.use { if (request.input != null) it.write(request.input.toByteArray(Charsets.UTF_8)) }
+            val stderr = async(Dispatchers.IO) { drain(process.errorStream, streamLimit) }
+            val stdin = async(Dispatchers.IO) {
+                process.outputStream.use { if (request.input != null) it.write(request.input.toByteArray(Charsets.UTF_8)) }
+            }
             while (!process.waitFor(40, TimeUnit.MILLISECONDS)) currentCoroutineContext().ensureActive()
             val output = stdout.await()
             val errors = stderr.await()
-            if (output == null || errors == null) throw AdbFailure("ADB output exceeded the inspection limit.")
+            stdin.await()
+            if (output == null || errors == null) throw OutputLimitExceeded()
             Reply(process.exitValue(), output, errors)
         } finally {
             // Kill only this client. The shared ADB server may also be serving other tools.
@@ -84,17 +90,21 @@ class HostRunner(private val streamLimit: Int = 512 * 1024) : CommandRunner {
         }
     }
 
-    private fun drain(stream: InputStream): String? = stream.use {
+    private fun drain(stream: InputStream, limit: Int, strictUtf8: Boolean = false): String? = stream.use {
         val bytes = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         var overflow = false
         while (true) {
             val count = it.read(buffer)
             if (count == -1) break
-            val keep = count.coerceAtMost(streamLimit - bytes.size())
+            val keep = count.coerceAtMost(limit - bytes.size())
             bytes.write(buffer, 0, keep)
             if (count > keep) overflow = true
         }
-        if (overflow) null else bytes.toString(Charsets.UTF_8)
+        if (overflow) null else if (!strictUtf8) bytes.toString(Charsets.UTF_8) else try {
+            bytes.toByteArray().decodeToString(throwOnInvalidSequence = true)
+        } catch (_: java.nio.charset.CharacterCodingException) {
+            throw AdbFailure("ADB returned an invalid UTF-8 file listing.")
+        }
     }
 }

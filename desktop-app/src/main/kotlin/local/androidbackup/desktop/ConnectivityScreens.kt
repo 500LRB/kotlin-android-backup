@@ -57,6 +57,15 @@ internal fun Settings(s: ScreenState, send: (Action) -> Unit, browse: () -> Stri
             Detail("Applies when a device is selected. Each feature can use only its implemented providers.")
         }
         Panel {
+            Heading("Backup settings")
+            SelectionToggle("Allow large backups", "Allow large backups",
+                s.prefs.allowLargeBackups, !transferBusy && !s.rebooting) { send(Action.AllowLargeBackups(it)) }
+            Detail("Raises folder listing and manifest limits for large selections. SHA-256 checks still apply.")
+            SelectionToggle("Fast backup", "Fast backup",
+                s.prefs.fastBackup, !transferBusy && !s.rebooting) { send(Action.FastBackup(it)) }
+            Detail("Uses size and modification time for the final recheck of eligible personal files. Same-size changes with the same timestamp can go undetected. APKs retain the full recheck.")
+        }
+        Panel {
             Heading("Advanced compatibility")
             SelectionToggle("Experimental legacy Android support", "Experimental legacy Android support",
                 s.prefs.experimentalLegacy, !transferBusy && !s.rebooting) { send(Action.ExperimentalLegacy(it)) }

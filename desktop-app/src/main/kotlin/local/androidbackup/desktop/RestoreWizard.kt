@@ -18,6 +18,7 @@ internal class RestoreWizard {
     private var assessments by mutableStateOf<Map<String, Assessment>>(emptyMap())
     private var review by mutableStateOf<List<Assessment>?>(null)
     private val choices = mutableStateMapOf<String, Decision>()
+    private var stagingDirectory by mutableStateOf<Path?>(null)
     private val progress = MutableStateFlow<RestoreProgress?>(null)
     private var queue by mutableStateOf<ExecutionQueue?>(null)
     private var job by mutableStateOf<Job?>(null)
@@ -78,6 +79,7 @@ internal class RestoreWizard {
                 Heading(
                     when {
                         busy -> "Restoring selected items"
+                        state.outcome == ExecutionStatus.VERIFIED && state.warningCount > 0 -> "Completed with warnings"
                         state.outcome == ExecutionStatus.VERIFIED -> "Restore complete"
                         verified > 0 -> "Partially completed"
                         state.outcome == ExecutionStatus.CANCELLED -> "Restore cancelled"
@@ -85,6 +87,7 @@ internal class RestoreWizard {
                     }
                 )
                 Detail("$verified verified  •  $skipped skipped")
+                if (state.warningCount > 0) Detail("${state.warningCount} warning(s) in diagnostic log")
                 ExecutionQueueView(execution, Modifier.weight(1f), selection::badge)
             } else if (source == null) {
                 Heading("Choose a directory backup")
@@ -109,12 +112,17 @@ internal class RestoreWizard {
             } else if (plan == null) {
                 Detail("Snapshot ${source.id}  •  Source user ${source.sourceUser}")
                 selection.Content(source, assessments, !busy, Modifier.weight(1f))
+                StagingLocation(pick)
             } else {
                 Heading("Review target changes")
                 Detail(
                     "Files use the target profile’s public storage. Android installs each selected app with its complete APK set."
                 )
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val required = restoreStagingBytes(plan, choices)
+                Detail("Local staging requires ${formatSize(required)} for selected payloads.")
+                StagingLocation(pick)
+                val matchingConflicts = remember(plan) { plan.groupingBy { it.item.kind to it.options }.eachCount() }
+                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(plan, key = { it.item.id }) { row ->
                         Panel {
                             selection.ItemDetails(row.item, row)
@@ -137,9 +145,7 @@ internal class RestoreWizard {
                             }
                             if (
                                 Decision.REPLACE in row.options &&
-                                    plan.count {
-                                        it.item.kind == row.item.kind && it.options == row.options
-                                    } > 1
+                                matchingConflicts.getValue(row.item.kind to row.options) > 1
                             ) {
                                 TextButton(
                                     {
@@ -159,6 +165,19 @@ internal class RestoreWizard {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    @Composable
+    private fun StagingLocation(pick: () -> Path?) {
+        Detail("Staging location  •  ${stagingDirectory ?: "System temporary directory"}")
+        Row {
+            OutlinedButton({ pick()?.let { stagingDirectory = it } }, enabled = !busy) {
+                Text("Choose staging directory")
+            }
+            if (stagingDirectory != null) TextButton({ stagingDirectory = null }, enabled = !busy) {
+                Text("Use system temporary directory")
             }
         }
     }
@@ -216,7 +235,7 @@ internal class RestoreWizard {
                             {
                                 val items = source.items.filter { it.id in selection.selected }
                                 run(scope) {
-                                    val assessed = engine.review(items) { progress.value = it }
+                                    val assessed = engine.review(items, stagingDirectory) { progress.value = it }
                                     choices.clear()
                                     assessed.forEach { choices[it.item.id] = it.options.first() }
                                     assessments = assessed.associateBy { it.item.id }
@@ -260,6 +279,7 @@ internal class RestoreWizard {
                                         { progress.value = it },
                                         {},
                                         execution::accept,
+                                        stagingDirectory,
                                     )
                                     execution.finish(ExecutionStatus.VERIFIED, "Restore finished")
                                 }
@@ -315,6 +335,7 @@ internal class RestoreWizard {
         review = null
         queue = null
         choices.clear()
+        stagingDirectory = null
         message = ""
     }
 }

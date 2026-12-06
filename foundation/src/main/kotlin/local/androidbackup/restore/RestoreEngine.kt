@@ -5,6 +5,11 @@ import com.android.apksig.internal.apk.AndroidBinXmlParser
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.*
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Collections
+import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipFile
 import kotlinx.coroutines.*
@@ -37,7 +42,21 @@ data class RestoreProgress(
     val bytesPerSecond: Long? = null,
 )
 
-data class ItemResult(val item: String, val outcome: String)
+data class ItemResult(val item: String, val outcome: String, val warning: String? = null)
+
+fun restoreStagingBytes(review: List<Assessment>, choices: Map<String, Decision>): Long {
+    var bytes = 0L
+    for (row in review) {
+        val decision = choices.getValue(row.item.id)
+        require(decision in row.options)
+        if (decision == Decision.SKIP) continue
+        for (payload in row.item.parts) {
+            require(payload.part.size >= 0)
+            bytes = Math.addExact(bytes, payload.part.size)
+        }
+    }
+    return bytes
+}
 
 private fun quote(value: String) = "'" + value.replace("'", "'\\''") + "'"
 
@@ -92,17 +111,42 @@ private fun identity(payload: Payload, expectedPackage: String): ApkIdentity {
     )
 }
 
+private fun apkSetIdentity(item: RestoreItem): ApkIdentity {
+    val identities = item.parts.map { identity(it, item.id) }
+    val base = identities.singleOrNull { it.split == "base" } ?: error("Expected one base APK.")
+    val names = identities.map { it.split }.toSet()
+    require(names.size == identities.size && (item.splits == null || item.splits == names)) {
+        "APK split set is inconsistent."
+    }
+    require(identities.all { it.version == base.version && it.signers == base.signers } &&
+        (item.version == null || base.version == item.version)) {
+        "APK versions or signatures differ."
+    }
+    return base.copy(minSdk = identities.maxOf { it.minSdk })
+}
+
+private val touchTime = DateTimeFormatter.ofPattern("uuuuMMddHHmm.ss", Locale.ROOT).withZone(ZoneOffset.UTC)
+private val touchStampPattern = Regex("[0-9]{12}\\.[0-9]{2}")
+
 class RestoreEngine(
     val inspection: Inspection,
     val user: Int,
     private val installation: Installation,
     private val runner: CommandRunner,
     private val experimentalLegacyProfile: Boolean = false,
+    private val usableStagingSpace: (Path) -> Long = { Files.getFileStore(it).usableSpace },
 ) {
     private val source =
         BackupSource(inspection.target, user, installation, runner, experimentalLegacyProfile)
     private val prefix = listOf("-t", inspection.target.transportId.toString())
     private val root = "/storage/emulated/$user"
+    // A fresh digest of installed code is required each time. Only the verifier result for
+    // those exact bytes is reusable, including across review and execution.
+    private val installedSigners = Collections.synchronizedMap(
+        object : LinkedHashMap<String, List<String>>(256, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?) = size > 256
+        }
+    )
 
     private suspend fun adb(vararg args: String) =
         runner.execute(Command(installation.path, prefix + args, timeoutMs = 600_000)).checked()
@@ -145,28 +189,13 @@ class RestoreEngine(
         }
     }
 
-    private suspend fun assess(item: RestoreItem): Assessment {
+    private suspend fun assess(item: RestoreItem, apk: ApkIdentity?, tempParent: Path): Assessment {
         source.validate()
-        if (item.kind == Kind.APK) {
-            val identities = item.parts.map { identity(it, item.id) }
-            val base =
-                identities.singleOrNull { it.split == "base" } ?: error("Expected one base APK.")
-            val names = identities.map { it.split }.toSet()
-            require(
-                names.size == identities.size && (item.splits == null || item.splits == names)
-            ) {
-                "APK split set is inconsistent."
-            }
-            require(
-                identities.all { it.version == base.version && it.signers == base.signers } &&
-                    (item.version == null || base.version == item.version)
-            ) {
-                "APK versions or signatures differ."
-            }
+        if (apk != null) {
             val api =
                 inspection.fields["API level"]?.toIntOrNull()
                     ?: return blocked(item, "Target API level unknown.")
-            if (identities.any { it.minSdk > api })
+            if (apk.minSdk > api)
                 return blocked(item, "Android API level is too low.")
             val abis = inspection.fields["CPU ABIs"]?.split(',')?.map(String::trim)
             if (item.abi != null && item.abi !in abis.orEmpty())
@@ -196,7 +225,7 @@ class RestoreEngine(
             val version =
                 capture.version?.toLongOrNull()
                     ?: return blocked(item, "Installed version unknown.")
-            if (version > base.version) return blocked(item, "A newer version is installed.")
+            if (version > apk.version) return blocked(item, "A newer version is installed.")
             val hashes = capture.parts.map { it.hash }.sorted()
             if (hashes == item.parts.map { it.part.hash }.sorted())
                 return blocked(item, "Matching APK set already installed.")
@@ -204,14 +233,8 @@ class RestoreEngine(
                 capture.parts.firstOrNull { it.path.endsWith("/base.apk") }
                     ?: capture.parts.singleOrNull()
                     ?: return blocked(item, "Cannot identify installed base APK.")
-            val temp = Files.createTempFile("restore-signature-", ".apk")
-            try {
-                source.copy(installedBase, temp) {}
-                if (!verified(temp, installedBase) || signingCertificates(temp) != base.signers)
-                    return blocked(item, "Installed signing certificates differ or are unknown.")
-            } finally {
-                Files.deleteIfExists(temp)
-            }
+            if (signersForInstalled(installedBase, tempParent) != apk.signers)
+                return blocked(item, "Installed signing certificates differ or are unknown.")
             return Assessment(
                 item,
                 "Version $version installed. Replacing app code affects all profiles using it.",
@@ -219,6 +242,27 @@ class RestoreEngine(
                 hashes.joinToString(),
             )
         }
+        return assessSharedPath(item)
+    }
+
+    private suspend fun signersForInstalled(base: Part, tempParent: Path): List<String> {
+        installedSigners[base.hash]?.let { return it }
+        require(usableStagingSpace(tempParent) >= base.size) {
+            "Insufficient local staging space to verify the installed APK signature."
+        }
+        val temp = Files.createTempFile(tempParent, "restore-signature-", ".apk")
+        try {
+            source.copy(base, temp) {}
+            if (!verified(temp, base)) return emptyList()
+            return signingCertificates(temp).also { signers ->
+                if (signers.isNotEmpty()) installedSigners[base.hash] = signers
+            }
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+    }
+
+    private suspend fun assessSharedPath(item: RestoreItem): Assessment {
         parents(item.id, false)
         val path = "$root/${item.id}"
         return when (state(path)) {
@@ -248,17 +292,45 @@ class RestoreEngine(
         }
     }
 
+    private suspend fun setTimestamp(path: String, seconds: Long): Boolean {
+        val stamp = runCatching { touchTime.format(Instant.ofEpochSecond(seconds)) }.getOrNull()
+        if (stamp == null || !touchStampPattern.matches(stamp)) return false
+        return try {
+            shell("TZ=UTC0", "touch", "-c", "-m", "-t", stamp, quote(path))
+            true
+        } catch (_: AdbFailure) {
+            false
+        }
+    }
+
+    private suspend fun hasTimestamp(path: String, seconds: Long): Boolean = try {
+        shell("stat", "-c", "'%Y'", quote(path)).toLongOrNull() == seconds
+    } catch (_: AdbFailure) {
+        false
+    }
+
     suspend fun review(
         items: List<RestoreItem>,
         progress: (RestoreProgress) -> Unit,
+    ): List<Assessment> = review(items, null, progress)
+
+    suspend fun review(
+        items: List<RestoreItem>,
+        stagingDirectory: Path?,
+        progress: (RestoreProgress) -> Unit,
     ): List<Assessment> =
         withContext(Dispatchers.IO) {
+            val parent = stagingParent(stagingDirectory)
             items
                 .sortedWith(compareBy<RestoreItem> { it.kind.ordinal }.thenBy { it.id })
                 .mapIndexed { index, item ->
                     progress(RestoreProgress("Checking compatibility", item.id, index, items.size))
                     try {
-                        assess(item)
+                        val apk = if (item.kind == Kind.APK) {
+                            require(item.parts.all { verified(it.file, it.part) }) { "Backup APK changed." }
+                            apkSetIdentity(item)
+                        } else null
+                        assess(item, apk, parent)
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (lost: SessionLost) {
@@ -268,6 +340,12 @@ class RestoreEngine(
                     }
                 }
         }
+
+    private fun stagingParent(directory: Path?): Path {
+        val parent = (directory ?: Path.of(System.getProperty("java.io.tmpdir"))).toRealPath()
+        require(Files.isDirectory(parent)) { "Choose a local staging directory." }
+        return parent
+    }
 
     suspend fun execute(
         review: List<Assessment>,
@@ -282,10 +360,18 @@ class RestoreEngine(
         progress: (RestoreProgress) -> Unit,
         record: (ItemResult) -> Unit,
         event: (ExecutionEvent) -> Unit,
+        stagingDirectory: Path? = null,
     ) =
         withContext(Dispatchers.IO) {
-            val stage = Files.createTempDirectory("restore-verified-")
+            val requiredLocal = restoreStagingBytes(review, choices)
+            val parent = stagingParent(stagingDirectory)
+            val available = usableStagingSpace(parent)
+            require(available >= requiredLocal) {
+                "Restore staging requires $requiredLocal bytes in $parent. $available bytes are available."
+            }
+            val stage = Files.createTempDirectory(parent, "restore-verified-")
             val copies = mutableListOf<Path>()
+            val apkIdentities = mutableMapOf<String, ApkIdentity>()
             var active: String? = null
             try {
                 // Freeze and verify all selected bytes before the first target write.
@@ -304,8 +390,9 @@ class RestoreEngine(
                         )
                         progress(RestoreProgress("Verifying backup", row.item.id, i, review.size))
                         val parts =
-                            row.item.parts.map { payload ->
-                                val dest = stage.resolve(payload.file.fileName)
+                            row.item.parts.mapIndexed { j, payload ->
+                                val extension = if (row.item.kind == Kind.APK) "apk" else "bin"
+                                val dest = stage.resolve("item-$i-$j.$extension")
                                 copies.add(dest)
                                 val started = System.nanoTime()
                                 event(
@@ -357,7 +444,9 @@ class RestoreEngine(
                                 "Backup payloads checked",
                             )
                         )
-                        row.copy(item = row.item.copy(parts = parts))
+                        val item = row.item.copy(parts = parts)
+                        if (item.kind == Kind.APK) apkIdentities[item.id] = apkSetIdentity(item)
+                        row.copy(item = item)
                     }
                 active = null
                 source.validate()
@@ -412,7 +501,7 @@ class RestoreEngine(
                         )
                     )
                     progress(RestoreProgress("Validating selection", row.item.id, 0, prepared.size))
-                    require(assess(row.item) == row) {
+                    require(assess(row.item, apkIdentities[row.item.id], stage) == row) {
                         "Target changed for ${row.item.id}. Review again."
                     }
                     event(ExecutionEvent(row.item.id, ExecutionStatus.QUEUED, "Selection checked"))
@@ -434,12 +523,13 @@ class RestoreEngine(
                     active = item.id
                     event(ExecutionEvent(item.id, ExecutionStatus.VERIFYING, "Rechecking target"))
                     progress(RestoreProgress("Rechecking target", item.id, i, prepared.size))
-                    require(assess(item) == row) { "Target changed for ${item.id}. Review again." }
+                    require(assess(item, apkIdentities[item.id], stage) == row) { "Target changed for ${item.id}. Review again." }
                     source.validate()
                     fun phase(status: ExecutionStatus, name: String) {
                         event(ExecutionEvent(item.id, status, name))
                         progress(RestoreProgress(name, item.id, i, prepared.size))
                     }
+                    var warning: String? = null
                     when (item.kind) {
                         Kind.APK -> {
                             phase(ExecutionStatus.TRANSFERRING, "Installing APK set")
@@ -487,11 +577,17 @@ class RestoreEngine(
                                 require(state(temp) == "absent")
                                 adb("push", payload.file.toString(), temp)
                                 phase(ExecutionStatus.VERIFYING, "Verifying transfer")
-                                require(digest(temp) == payload.part.hash) {
+                                require(state(temp) == "file" && digest(temp) == payload.part.hash) {
                                     "Transferred bytes differ from backup."
                                 }
                                 source.validate()
                                 parents(item.id, false)
+                                val modified = payload.part.modifiedSeconds
+                                val timestampSet = if (modified == null) false else {
+                                    val set = setTimestamp(temp, modified)
+                                    source.validate()
+                                    set
+                                }
                                 if (decision == Decision.REPLACE) {
                                     require(state(path) == "file" && digest(path) == row.observed) {
                                         "Destination changed."
@@ -512,6 +608,8 @@ class RestoreEngine(
                                 ) {
                                     "Restored file differs from backup."
                                 }
+                                if (modified != null && (!timestampSet || !hasTimestamp(path, modified)))
+                                    warning = "The target could not preserve the original modification time."
                             } finally {
                                 withContext(NonCancellable) {
                                     try {
@@ -531,10 +629,11 @@ class RestoreEngine(
                             if (decision == Decision.BOTH)
                                 "Restored as ${destination.substringAfterLast('/')}"
                             else "Target verified",
+                            warning = warning,
                         )
                     )
                     active = null
-                    record(ItemResult(destination, "Verified"))
+                    record(ItemResult(destination, if (warning == null) "Verified" else "Verified with warnings", warning))
                 }
             } catch (failure: Exception) {
                 active?.let {

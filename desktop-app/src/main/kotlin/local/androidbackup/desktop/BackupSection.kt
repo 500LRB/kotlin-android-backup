@@ -23,7 +23,12 @@ internal fun selectionRoots(items: Collection<Choice>): List<Choice> {
     }
 }
 
-internal class BackupWorkflow(val source: BackupSource, private val info: Inspection) {
+internal class BackupWorkflow(
+    val source: BackupSource,
+    private val info: Inspection,
+    private val allowLargeBackups: Boolean = false,
+    private val fastBackup: Boolean = false,
+) {
     val previews = ApkPreviews(source)
 
     suspend fun review(items: Set<Choice>) =
@@ -33,6 +38,8 @@ internal class BackupWorkflow(val source: BackupSource, private val info: Inspec
                 source.user,
                 info.fields,
                 selectionRoots(items).sortedBy { it.id }.map { source.inspect(it) },
+                allowLargeBackups,
+                fastBackup,
             )
         }
 
@@ -43,7 +50,7 @@ internal class BackupWorkflow(val source: BackupSource, private val info: Inspec
         event: (ExecutionEvent) -> Unit,
     ): BackupResult {
         source.validate()
-        return DirectoryBackup()
+        return DirectoryBackup { choice -> source.describe(choice).also { source.validate() } }
             .write(destination, plan, source::copy, source::inspect, status, event)
     }
 }
@@ -185,6 +192,10 @@ internal fun BackupContent(
                     Detail(
                         "Unencrypted directory • APKs include package-manager splits. Shared folders exclude hidden entries, cache folders and links. Private app data is excluded."
                     )
+                    if (plan.fastBackup)
+                        Notice("Fast backup uses size and modification time for the final source recheck of eligible personal files. Transfers still require SHA-256 matching.")
+                    val skippedPaths = remember(plan) { plan.items.sumOf { it.skippedUnsafePaths } }
+                    if (skippedPaths > 0) Notice("$skippedPaths unsupported path(s) will be skipped.")
                     LazyColumn(Modifier.weight(1f)) {
                         items(plan.items, key = { it.choice }) { item ->
                             var badge by remember(item) { mutableStateOf<AppBadge?>(null) }

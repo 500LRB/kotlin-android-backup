@@ -5,6 +5,7 @@ import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
+import local.androidbackup.backup.MAX_MANIFEST_BYTES
 import local.androidbackup.backup.Part
 import local.androidbackup.backup.verified
 
@@ -39,6 +40,19 @@ private fun JsonObject.optional(key: String) = get(key)?.jsonPrimitive?.contentO
 private fun JsonObject.strings(key: String) =
     getValue(key).jsonArray.map { it.jsonPrimitive.content }
 
+private fun checkManifestDepth(json: String) {
+    var depth = 0
+    var quoted = false
+    var escaped = false
+    for (c in json) when {
+        escaped -> escaped = false
+        quoted && c == '\\' -> escaped = true
+        c == '"' -> quoted = !quoted
+        !quoted && (c == '[' || c == '{') -> require(++depth <= 32) { "Manifest is nested too deeply." }
+        !quoted && (c == ']' || c == '}') -> depth--
+    }
+}
+
 suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): Snapshot =
     withContext(Dispatchers.IO) {
         val root = directory.toRealPath()
@@ -49,13 +63,15 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
         require(Files.isRegularFile(manifest, LinkOption.NOFOLLOW_LINKS)) {
             "Missing snapshot manifest."
         }
+        require(Files.size(manifest) <= MAX_MANIFEST_BYTES) { "Manifest exceeds 32 MiB." }
         val bytes =
             Files.newInputStream(manifest, LinkOption.NOFOLLOW_LINKS).use {
-                it.readNBytes(8_388_609)
+                it.readNBytes(MAX_MANIFEST_BYTES + 1)
             }
-        require(bytes.size <= 8_388_608) { "Manifest exceeds 8 MiB." }
-        val json =
-            Json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true)).jsonObject
+        require(bytes.size <= MAX_MANIFEST_BYTES) { "Manifest exceeds 32 MiB." }
+        val manifestText = bytes.decodeToString(throwOnInvalidSequence = true)
+        checkManifestDepth(manifestText)
+        val json = Json.parseToJsonElement(manifestText).jsonObject
         require(
             json.string("formatVersion") == "1" &&
                 json.string("encryption") == "none" &&
@@ -123,6 +139,7 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
                             obj.string("originalPath"),
                             obj.string("size").toLong(),
                             obj.string("sha256"),
+                            obj.optional("modifiedSeconds")?.toLong(),
                         )
                     require(part.size >= 0 && part.hash.matches(hashPattern))
                     val local = root.resolve(file)

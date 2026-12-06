@@ -13,6 +13,12 @@ public final class ProcessFixture {
                 System.exit(9);
             }
             case "binary" -> System.out.write(new byte[] {0, -1, 10, 0});
+            case "stdin" -> System.out.write(System.in.readAllBytes());
+            case "listing" -> {
+                for (int i = 0; i < 12_000; i++) {
+                    System.out.print("/storage/emulated/0/DCIM/Camera/PXL_20260101_123456789_" + i + ".jpg\0");
+                }
+            }
             case "flood" -> {
                 byte[] block = new byte[8192];
                 for (int i = 0; i < 64; i++) {

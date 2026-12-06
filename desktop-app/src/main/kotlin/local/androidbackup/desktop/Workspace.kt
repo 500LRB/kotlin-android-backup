@@ -49,6 +49,8 @@ sealed interface Action {
     data object Mdns : Action
     data class Start(val returnTo: Page? = null) : Action
     data class ExperimentalLegacy(val enabled: Boolean) : Action
+    data class AllowLargeBackups(val enabled: Boolean) : Action
+    data class FastBackup(val enabled: Boolean) : Action
     data object Refresh : Action
     data object Back : Action
     data object Next : Action
@@ -128,6 +130,8 @@ class Workspace(
                     stage = if (s.stage == Stage.INSPECT) Stage.DEVICE else s.stage,
                     notice = if (s.selected != null) "Inspect the device again to apply compatibility settings." else s.notice)
             }
+            is Action.AllowLargeBackups -> if (!transferBusy) preferences(s.prefs.copy(allowLargeBackups = action.enabled))
+            is Action.FastBackup -> if (!transferBusy) preferences(s.prefs.copy(fastBackup = action.enabled))
             Action.Next -> when (s.stage) {
                 Stage.TOOLS -> if (s.installation != null) go(Stage.DEVICE)
                 Stage.DEVICE -> if (s.selected?.let { s.inventory?.contains(it) } == true) { go(Stage.INSPECT); inspect() }

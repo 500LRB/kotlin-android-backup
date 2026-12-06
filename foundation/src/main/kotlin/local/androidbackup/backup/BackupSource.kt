@@ -17,6 +17,7 @@ data class ItemInfo(
     val splitNames: List<String>?,
     val primaryAbi: String?,
     val directories: List<String>,
+    val skippedUnsafePaths: Int = 0,
 ) {
     val size: Long
         get() = files.sumOf { it.size }
@@ -37,7 +38,10 @@ data class Capture(
     val splitNames: List<String>? = null,
     val primaryAbi: String? = null,
     val directories: List<String> = emptyList(),
+    val skippedUnsafePaths: Int = 0,
 )
+
+private data class SharedEntries(val choices: List<Choice>, val skippedUnsafePaths: Int)
 
 class BackupSource(
     val session: DeviceSession,
@@ -45,6 +49,7 @@ class BackupSource(
     private val installation: Installation,
     private val runner: CommandRunner,
     private val experimentalLegacyProfile: Boolean = false,
+    private val allowLargeBackups: Boolean = false,
 ) {
     init {
         require(user >= 0)
@@ -80,7 +85,7 @@ class BackupSource(
         validate()
         if (category in folders) {
             val dir = "$root/$category"
-            return sharedEntries(dir, category)
+            return sharedEntries(dir, category).choices
         }
         val flag =
             when (category) {
@@ -100,25 +105,37 @@ class BackupSource(
             .toList()
     }
 
-    private suspend fun sharedEntries(dir: String, category: String): List<Choice> {
+    private suspend fun sharedEntries(dir: String, category: String): SharedEntries {
         val entries = mutableListOf<Choice>()
+        var skipped = 0
         val q = quote(dir)
         if (canonical(q) != dir) throw AdbFailure("Selected folder is unavailable or is a link.")
         for (kind in listOf("d", "f")) {
             val args = listOf("shell", "find", q, "-type", kind, "-print0")
-            val reply = runner.execute(Command(installation.path, prefix + args))
+            val reply = try {
+                runner.execute(Command(installation.path, prefix + args, timeoutMs = 60_000,
+                    stdoutLimit = listingLimit(allowLargeBackups), strictStdoutUtf8 = true))
+            } catch (_: OutputLimitExceeded) {
+                throw AdbFailure(if (allowLargeBackups) "Folder listing exceeds the ADB output limit. Select a smaller folder."
+                    else "Folder listing exceeds the ADB output limit. Enable Allow large backups or select a smaller folder.")
+            }
             reply.checked()
             if (reply.out.isNotEmpty() && !reply.out.endsWith('\u0000'))
                 throw AdbFailure("Incomplete file listing.")
-            for (path in reply.out.split('\u0000').filter(String::isNotEmpty)) {
+            for (path in reply.out.splitToSequence('\u0000').filter(String::isNotEmpty)) {
                 require(path == dir || path.startsWith("$dir/")) {
                     "Unexpected path outside the selected folder."
                 }
                 if (path.split('/').any { it.startsWith('.') || it.equals("cache", true) }) continue
+                if (!safePath(path)) {
+                    skipped++
+                    continue
+                }
                 entries += Choice(path, category, kind == "d")
+                require(entries.size <= 200_000) { "File listing exceeds 200,000 entries. Select a smaller folder." }
             }
         }
-        return entries.sortedBy { it.id }
+        return SharedEntries(entries.sortedBy { it.id }, skipped)
     }
 
     suspend fun describe(item: Choice): ItemInfo {
@@ -129,19 +146,21 @@ class BackupSource(
         var splits: List<String>? = null
         var abi: String? = null
         var directories = emptyList<String>()
+        var skipped = 0
         if (item.category in folders) {
             require(
                 item.id == "$root/${item.category}" || item.id.startsWith("$root/${item.category}/")
             )
             require(
                 item.id.split('/').none { it.startsWith('.') || it.equals("cache", true) } &&
-                    item.id.none(Char::isISOControl)
+                    safePath(item.id)
             )
             if (item.directory) {
                 val entries = sharedEntries(item.id, item.category)
-                directories = entries.filter { it.directory }.map { it.id }
+                skipped = entries.skippedUnsafePaths
+                directories = entries.choices.filter { it.directory }.map { it.id }
                 require(item.id in directories) { "Selected folder changed." }
-                paths = entries.filterNot { it.directory }.map { it.id }
+                paths = entries.choices.filterNot { it.directory }.map { it.id }
             } else paths = listOf(item.id)
         } else {
             checkPackage(item.id)
@@ -189,42 +208,37 @@ class BackupSource(
             }
             version = Regex("""(?m)^\s*versionCode=(\d+)""").find(metadata)?.groupValues?.get(1)
         }
-        return ItemInfo(
-            paths.sorted().map { path ->
-                require(
-                    path.startsWith("/") &&
-                        path.split('/').none { it == ".." || it == "." } &&
-                        path.none(Char::isISOControl)
-                )
+        require(paths.all(::safePath) && paths.distinct().size == paths.size) { "Invalid source paths." }
+        val files = paths.sorted().chunked(32).flatMap { batch ->
+            val stats = if (batch.size > 1 && !experimentalLegacyProfile)
+                readBatch(batch, "stat -c '%s %Y' \"\$p\"", 60_000)
+            else batch.map { path ->
                 val q = quote(path)
                 if (canonical(q) != path)
                     throw AdbFailure("Source is a link or cannot be resolved: $path")
                 shell("test", "-f", q)
-                val stat = shell("stat", "-c", "'%s %Y'", q).split(" ")
-                val size =
-                    stat.first().toLongOrNull()?.takeIf { it >= 0 }
-                        ?: throw AdbFailure("Unknown source size.")
+                shell("stat", "-c", "'%s %Y'", q)
+            }
+            batch.zip(stats) { path, line ->
+                val stat = line.split(' ')
+                val size = stat.first().toLongOrNull()?.takeIf { it >= 0 }
+                    ?: throw AdbFailure("Unknown source size.")
                 FileInfo(path, size, stat.getOrNull(1)?.toLongOrNull())
-            },
-            version,
-            name,
-            splits,
-            abi,
-            directories,
-        )
+            }
+        }
+        return ItemInfo(files, version, name, splits, abi, directories, skipped)
     }
 
     suspend fun inspect(item: Choice): Capture {
         val info = describe(item)
-        val parts =
-            info.files.map { file ->
-                val q = quote(file.path)
-                val digest =
-                    host(prefix + listOf("shell", "sha256sum", "<", q), 600_000)
-                        .substringBefore(' ')
-                require(digest.matches(Regex("[0-9a-f]{64}"))) { "Source SHA-256 unavailable." }
-                Part(file.path, file.size, digest, file.modifiedSeconds)
+        val parts = info.files.chunked(32).flatMap { batch ->
+            // Large individual files keep their own timeout and progress position.
+            if (batch.size > 1 && !experimentalLegacyProfile && batch.all { it.size <= 16L * 1024 * 1024 }) {
+                batch.zip(readBatch(batch.map { it.path }, "sha256sum < \"\$p\"", 600_000), ::part)
+            } else batch.map { file ->
+                part(file, host(prefix + listOf("shell", "sha256sum", "<", quote(file.path)), 600_000))
             }
+        }
         validate()
         return Capture(
             item,
@@ -234,8 +248,36 @@ class BackupSource(
             info.splitNames,
             info.primaryAbi,
             info.directories,
+            info.skippedUnsafePaths,
         )
     }
+
+    private fun part(file: FileInfo, output: String): Part {
+        val digest = output.substringBefore(' ')
+        require(digest.matches(Regex("[0-9a-f]{64}"))) { "Source SHA-256 unavailable." }
+        return Part(file.path, file.size, digest, file.modifiedSeconds)
+    }
+
+    // Use stdin to avoid host/ADB argument-length limits. Paths are shell-quoted literals.
+    private suspend fun readBatch(paths: List<String>, command: String, timeoutMs: Long): List<String> {
+        val script = buildString {
+            append("set -e\nfor p in")
+            for (path in paths) append(' ').append(quote(path))
+            append("; do\n")
+            append("actual=\$(realpath \"\$p\" && printf '\\001')\n")
+            append("[ \"\$actual\" = \"\$(printf '%s\\n\\001' \"\$p\")\" ] || exit 1\n")
+            append("[ -f \"\$p\" ] || exit 1\n")
+            append(command).append("\ndone\n")
+        }
+        val lines = runner.execute(
+            Command(installation.path, prefix + listOf("shell", "-T", "sh"), input = script, timeoutMs = timeoutMs)
+        ).checked().lines()
+        require(lines.size == paths.size) { "Incomplete ADB response while reading source files." }
+        return lines
+    }
+
+    private fun safePath(path: String) = path.length <= 4096 && path.startsWith('/') &&
+        path.none(Char::isISOControl) && path.drop(1).split('/').none { it.isEmpty() || it == "." || it == ".." }
 
     suspend fun copy(part: Part, file: Path, progress: (Long) -> Unit) =
         transfer(part.path, part.size, file, progress = progress)

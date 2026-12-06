@@ -7,6 +7,7 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import local.androidbackup.core.ExecutionEvent
 import local.androidbackup.core.ExecutionStatus
+import local.androidbackup.restore.importDirectory
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -157,5 +158,90 @@ class DirectoryBackupTest {
             Files.write(file, bytes)
         })
         assertEquals(listOf(item.parts.first().path), copied)
+    }
+
+    @Test
+    fun manifestsAboveStandardLimitRequireOptInAndImportWithoutPreferences() = runBlocking {
+        val choice = Choice("/storage/emulated/10/Documents", "Documents", true)
+        val prefix = choice.id + "/" + List(18) { "d".repeat(200) }.joinToString("/")
+        val capture = Capture(choice, emptyList(), directories = listOf(choice.id) + List(2_400) { "$prefix/$it" })
+        val largePlan = plan.copy(items = listOf(capture))
+        suspend fun save(allowLarge: Boolean) = DirectoryBackup().write(root,
+            largePlan.copy(allowLargeBackups = allowLarge), { _, _, _ -> error("No file selected") }, { capture }, {})
+
+        val failure = runCatching { save(false) }.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("Allow large backups"))
+        assertEquals(0, committed())
+        val published = save(true).directory
+        val manifest = published.resolve("manifest.json")
+        assertTrue(Files.size(manifest) > STANDARD_MANIFEST_BYTES)
+        assertEquals(capture.directories.size, importDirectory(published).items.size)
+
+        java.io.RandomAccessFile(manifest.toFile(), "rw").use { it.setLength(MAX_MANIFEST_BYTES + 1L) }
+        assertTrue(runCatching { importDirectory(published) }.exceptionOrNull()?.message.orEmpty().contains("32 MiB"))
+    }
+
+    @Test
+    fun copyFallbackBudgetsNewAndReusedPayloadsAndRecoversAfterInterruption() = runBlocking {
+        val folder = Choice("/storage/emulated/10/Documents", "Documents", true)
+        val body = ByteArray(8192)
+        val sha = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body))
+        val capture = Capture(folder, (0..1).map { Part("${folder.id}/$it", body.size.toLong(), sha) },
+            directories = listOf(folder.id))
+        var free = 20L * 1024
+        val writer = DirectoryBackup(null, { free }, { _, _ -> throw UnsupportedOperationException() })
+        val copied = mutableListOf<String>()
+        suspend fun save(cancelSecond: Boolean = false) = writer.write(root, plan.copy(items = listOf(capture)),
+            { part, file, _ ->
+                copied += part.path
+                if (cancelSecond && part == capture.parts[1]) throw CancellationException("Interrupted")
+                Files.write(file, body)
+            }, { capture }, {})
+
+        assertTrue(runCatching { save() }.exceptionOrNull()?.message.orEmpty().contains("Insufficient"))
+        assertTrue(copied.isEmpty())
+        free = Long.MAX_VALUE
+        assertTrue(runCatching { save(cancelSecond = true) }.exceptionOrNull() is CancellationException)
+        val cache = root.toFile().listFiles()!!.single { it.name.startsWith(".incomplete-") }.toPath()
+        val abandoned = Files.createDirectory(cache.resolve(".publishing-interrupted"))
+        Files.write(abandoned.resolve("item-0-0.bin"), body)
+        Files.writeString(abandoned.resolve("manifest.json"), "{}")
+        assertTrue(runCatching { importDirectory(abandoned) }.exceptionOrNull()?.message.orEmpty().contains("published"))
+        copied.clear()
+        free = 20L * 1024
+        assertTrue(runCatching { save() }.exceptionOrNull()?.message.orEmpty().contains("Insufficient"))
+        assertFalse(Files.exists(abandoned))
+        assertTrue(copied.isEmpty())
+        free = Long.MAX_VALUE
+        val result = save()
+        assertEquals(listOf(capture.parts.last().path), copied)
+        assertEquals(3, importDirectory(result.directory).items.size)
+    }
+
+    @Test
+    fun fastBackupStillChecksTransferredHashAndWarnsAboutFinalMetadataCheck() = runBlocking {
+        val folder = Choice("/storage/emulated/10/Documents", "Documents", true)
+        val part = Part("${folder.id}/photo", bytes.size.toLong(), hash, 123)
+        val capture = Capture(folder, listOf(part), directories = listOf(folder.id), skippedUnsafePaths = 1)
+        var fileInfo = FileInfo(part.path, part.size, part.modifiedSeconds)
+        val writer = DirectoryBackup { ItemInfo(listOf(fileInfo), null, null, null, null, capture.directories, 1) }
+        val fast = plan.copy(items = listOf(capture), fastBackup = true)
+        suspend fun save(payload: ByteArray, selected: BackupPlan = fast, unchecked: Capture = capture) =
+            writer.write(root, selected, { _, file, _ -> Files.write(file, payload) }, { unchecked }, {})
+
+        assertTrue(runCatching { save(ByteArray(4)) }.exceptionOrNull()?.message.orEmpty().contains("SHA-256"))
+        fileInfo = fileInfo.copy(modifiedSeconds = 124)
+        assertTrue(runCatching { save(bytes) }.exceptionOrNull()?.message.orEmpty().contains("Source changed"))
+        fileInfo = fileInfo.copy(modifiedSeconds = 123)
+        val result = save(bytes)
+        assertEquals(2, result.warnings.size)
+        val manifest = Files.readString(result.directory.resolve("manifest.json"))
+        assertTrue(manifest.contains("metadata-for-eligible-shared-files"))
+        assertTrue(manifest.contains("Completed with warnings"))
+        assertEquals(2, importDirectory(result.directory).items.size)
+        val changed = capture.copy(parts = listOf(part.copy(hash = "0".repeat(64))))
+        assertTrue(runCatching { save(bytes, selected = fast.copy(fastBackup = false), unchecked = changed) }.isFailure)
+        val missingTime = capture.copy(parts = listOf(part.copy(modifiedSeconds = null)))
+        assertTrue(runCatching { save(bytes, selected = fast.copy(items = listOf(missingTime)), unchecked = changed) }.isFailure)
     }
 }

@@ -76,11 +76,18 @@ fun main() {
                         }, transferBusy)
                     }
                     if (backupStarted) {
-                        val flow = remember { BackupWorkflow(local.androidbackup.backup.BackupSource(inspected.target,user,installation,runner,legacy),inspected) }
-                        BackupContent(flow, {
-                            backupStarted = false
-                            send(Action.Navigate(Page.OVERVIEW))
-                        }, shell, pickDirectory)
+                        val large = screen.prefs.allowLargeBackups
+                        val fast = screen.prefs.fastBackup
+                        key(large, fast) {
+                            val flow = remember {
+                                val source = local.androidbackup.backup.BackupSource(inspected.target, user, installation, runner, legacy, large)
+                                BackupWorkflow(source, inspected, large, fast)
+                            }
+                            BackupContent(flow, {
+                                backupStarted = false
+                                send(Action.Navigate(Page.OVERVIEW))
+                            }, shell, pickDirectory)
+                        }
                     } else shell({}, null, false, false)
                 } else {
                     DesktopScreen(screen, send, browse, {
