@@ -41,6 +41,21 @@ class HostRunnerTest {
         assertTrue(error.message!!.contains("limit"))
     }
 
+    @Test fun listingLimitIsScopedToStdoutAndFailsWithoutTruncating() = runBlocking {
+        val host = HostRunner()
+        assertTrue(runCatching { host.execute(Command(java, args("listing"))) }.exceptionOrNull() is OutputLimitExceeded)
+        val listed = host.execute(Command(java, args("listing"), stdoutLimit = 2 * 1024 * 1024, strictStdoutUtf8 = true)).out
+        assertEquals(12_000, listed.count { it == '\u0000' })
+        assertTrue(listed.endsWith("11999.jpg\u0000"))
+        assertTrue(runCatching { runner.execute(Command(java, args("flood"), stdoutLimit = 1024 * 1024)) }.exceptionOrNull() is OutputLimitExceeded)
+    }
+
+    @Test fun commandStdinCanCarryAScriptLargerThanThePipeBuffer() = runBlocking {
+        val input = "stat -c '%s %Y' \"\$p\"\n".repeat(6000)
+        val reply = HostRunner().execute(Command(java, args("stdin"), input = input))
+        assertEquals(input, reply.out)
+    }
+
     @Test fun timeoutTerminatesTheClient() = runBlocking {
         val pidFile = files.root.toPath().resolve("pid")
         val failure = runCatching { runner.execute(Command(java, args("wait", pidFile.toString()), timeoutMs = 1500)) }.exceptionOrNull()

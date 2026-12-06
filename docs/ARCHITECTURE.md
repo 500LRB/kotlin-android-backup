@@ -5,7 +5,7 @@
 | `foundation` | The `core` package defines device modes, transport sessions, inspection results and directional capabilities. The `adb` package discovers ADB, runs bounded host processes and parses inventory. The `device` package implements read-only initialization and wireless actions. |
 | `desktop-app` | Composes adapters in `Main.kt`, persists preferences, owns the observable workspace and renders the Material 3 shell. Screens receive immutable state, dispatch typed actions and invoke OS UI for file selection and clipboard copying. |
 
-The build pins Kotlin 2.2.20, Compose Multiplatform 1.9.1, Material 3 1.9.0, coroutines 1.8.1 and JUnit 4.13.2. The core runs without Compose or the Android SDK. Kotlinx Serialization writes the portable JSON manifest. SQLite indexing remains planned for the library.
+The Gradle version catalog is the source of truth for dependency and plugin versions. The core runs without Compose or the Android SDK. Kotlinx Serialization writes the portable JSON manifest. SQLite indexing remains planned for the library. [Gradle version catalog](../gradle/libs.versions.toml)
 
 ## Control flow
 
@@ -13,7 +13,7 @@ The build pins Kotlin 2.2.20, Compose Multiplatform 1.9.1, Material 3 1.9.0, cor
 
 A selectable session requires an authorized row with a unique serial and positive transport ID. The bridge checks the current roster and reads the serial from that transport before probing. Every device command uses `-t` with the selected transport ID. Inspection revalidates identity and current user before publishing results. The optional root-manager check repeats both checks before asking for approval. Observed absence, ambiguity, lost authorization, a replaced transport or a failed roster refresh invalidates the selection and any active inspection.
 
-The runner uses argument vectors, drains both pipes concurrently, limits each captured stream to 512 KiB and allows four concurrent clients. Commands have individual timeouts. Cancellation terminates the client. The current inspection is read-only and transient. Binary transfers stream into temporary files, cap output at the reviewed size and report byte counts.
+The runner uses argument vectors, drains both pipes concurrently and allows four concurrent clients. Captured streams default to 512 KiB. Folder listings use a higher, bounded stdout budget and strict UTF-8 decoding. Commands have individual timeouts. Cancellation terminates the client. The current inspection is read-only and transient. Binary transfers stream into temporary files, cap output at the reviewed size and report byte counts.
 
 ## Persistence and extension points
 
@@ -25,11 +25,13 @@ Tests inject `CommandRunner`, executable checks, platform locations, device brid
 
 The backup section shares the desktop shell and is scoped to an inspected transport and user. BackupSource obtains package and public-file inventories and validates the session. BackupWorkflow expands selections, collapses overlapping folders and builds a read-only plan. Confirmation passes the plan to DirectoryBackup with injected copy and revalidation functions. Its journal, verifier and atomic commit operate on the destination filesystem. Transfer and verification events feed the persistent bottom bar. Sidebar navigation preserves the workflow. Losing the inspected session cancels its scope. [Directory format](BACKUP_FORMAT.md)
 
+For multiple files on the standard ADB path, bounded shell batches check canonical paths and sizes and collect SHA-256 for small files. Each batch is scoped to the selected transport. Transfers retain the device and profile checks. Legacy compatibility falls back to individual queries.
+
 The selector and review load labels and supported raster icons lazily. The inspected session keeps a bounded preview cache keyed by package, version, base file path, size and modification time. Previews use a temporary base APK copy of up to 16 MiB and remove it after reading. The preview cache is separate from planning, transfer and verification. Missing or unsupported artwork uses a themed APK badge.
 
 ## Directory restore
 
-The desktop restore wizard retains the selection, reviewed decisions and results in the inspected session. The foundation importer checks version 1 snapshots and emits package, file and directory items. RestoreEngine uses the existing transport-bound BackupSource to validate the target profile and inspect installed APKs. Review reads the target without writing. After confirmation, execution freezes the selected payload bytes in temporary storage, revalidates target state, installs APKs before shared files, and reads back the results. Cancellation and retries return through review.
+The desktop restore wizard retains the selection, staging location, reviewed decisions and results in the inspected session. The foundation importer checks version 1 snapshots and emits package, file and directory items. RestoreEngine uses the transport-bound BackupSource to validate the target profile and inspect installed APKs. Review reads the target without writing. After confirmation, the engine checks local staging space, freezes the selected payload bytes and validates each staged APK set once. Preflight and pre-write assessments reuse that result and read the target state again. Installed APK signer results can be reused when a fresh device SHA-256 matches the exact verified bytes. The engine installs APKs before shared files and reads back the results. Cancellation and retries return through review.
 
 ## Execution presentation
 

@@ -16,6 +16,8 @@ data class BackupPlan(
     val user: Int,
     val device: Map<String, String?>,
     val items: List<Capture>,
+    val allowLargeBackups: Boolean = false,
+    val fastBackup: Boolean = false,
 )
 
 data class TransferStatus(
@@ -32,14 +34,14 @@ data class TransferStatus(
     val itemSize: Long? = null,
 )
 
-private fun MessageDigest.hex() = digest().joinToString("") { "%02x".format(it) }
+private fun MessageDigest.hex() = java.util.HexFormat.of().formatHex(digest())
 
 internal suspend fun verified(file: Path, part: Part): Boolean {
     if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != part.size)
         return false
     val digest = MessageDigest.getInstance("SHA-256")
     Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS).use { input ->
-        val buffer = ByteArray(65536)
+        val buffer = ByteArray(part.size.coerceIn(1, 65536).toInt())
         while (true) {
             currentCoroutineContext().ensureActive()
             val n = input.read(buffer)
@@ -124,7 +126,64 @@ internal fun signingCertificates(file: Path): List<String> =
         emptyList()
     }
 
-class DirectoryBackup {
+private fun Capture.canRecheckMetadata() = !choice.category.endsWith("apps") &&
+    parts.isNotEmpty() && parts.all { it.modifiedSeconds != null }
+
+private fun Capture.matchesMetadata(info: ItemInfo) =
+    parts.map { FileInfo(it.path, it.size, it.modifiedSeconds) } == info.files &&
+        directories == info.directories && skippedUnsafePaths == info.skippedUnsafePaths
+
+class DirectoryBackup internal constructor(
+    private val describeForFastRecheck: (suspend (Choice) -> ItemInfo)?,
+    private val usableSpace: (Path) -> Long,
+    private val link: (Path, Path) -> Unit,
+) {
+    constructor(describeForFastRecheck: (suspend (Choice) -> ItemInfo)? = null) : this(
+        describeForFastRecheck, { Files.getFileStore(it).usableSpace }, { file, saved -> Files.createLink(file, saved) },
+    )
+
+    private fun tryLink(file: Path, saved: Path) = try {
+        link(file, saved)
+        true
+    } catch (_: java.io.IOException) {
+        false
+    } catch (_: UnsupportedOperationException) {
+        false
+    }
+
+    private fun supportsLinks(cache: Path, output: Path): Boolean {
+        val source = Files.createTempFile(cache, "link-probe-", ".tmp")
+        val target = output.resolve("link-probe")
+        try {
+            return tryLink(target, source)
+        } finally {
+            Files.deleteIfExists(target)
+            Files.deleteIfExists(source)
+        }
+    }
+
+    private fun clearInterruptedPublication(cache: Path, payloadNames: Set<String>) {
+        Files.newDirectoryStream(cache, ".publishing-*").use { directories ->
+            for (directory in directories) {
+                require(Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) { "Unsafe publication staging path." }
+                Files.newDirectoryStream(directory).use { files ->
+                    for (file in files) {
+                        val name = file.fileName.toString()
+                        require((name in payloadNames || name == "manifest.json" || name == "link-probe") &&
+                            Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) { "Unexpected publication staging file." }
+                        Files.delete(file)
+                    }
+                }
+                Files.delete(directory)
+            }
+        }
+        Files.newDirectoryStream(cache, "*.tmp").use { files ->
+            val temporaryName = Regex("(?:transfer|journal|link-probe)-[0-9]+\\.tmp")
+            for (file in files) if (temporaryName.matches(file.fileName.toString()) &&
+                Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) Files.delete(file)
+        }
+    }
+
     suspend fun write(
         destination: Path,
         plan: BackupPlan,
@@ -149,6 +208,14 @@ class DirectoryBackup {
             val root = destination.toRealPath()
             require(Files.isDirectory(root))
             val content = plan.content()
+            val manifestLimit = if (plan.allowLargeBackups) MAX_MANIFEST_BYTES else STANDARD_MANIFEST_BYTES
+            fun manifestBytes(json: JsonObject): ByteArray = json.toString().encodeToByteArray().also {
+                require(it.size <= manifestLimit) {
+                    if (plan.allowLargeBackups) "Backup manifest exceeds 32 MiB. Select fewer items."
+                    else "Backup manifest exceeds 8 MiB. Enable Allow large backups or select fewer items."
+                }
+            }
+            val minimumManifestBytes = manifestBytes(content).size.toLong()
             val key =
                 MessageDigest.getInstance("SHA-256")
                     .apply {
@@ -170,6 +237,8 @@ class DirectoryBackup {
             val total =
                 plan.items.flatMap { it.parts }.fold(0L) { sum, p -> Math.addExact(sum, p.size) }
             val warnings = mutableListOf<String>()
+            for (item in plan.items) if (item.skippedUnsafePaths > 0)
+                warnings += "Skipped ${item.skippedUnsafePaths} unsupported path(s) in ${item.choice.id}."
             val signatures = mutableMapOf<String, JsonElement>()
             val id = UUID.randomUUID().toString()
             val snapshot = root.resolve("backup-$id")
@@ -183,7 +252,12 @@ class DirectoryBackup {
                 .use { channel ->
                     val lock = channel.tryLock() ?: error("Another backup owns this plan.")
                     lock.use {
-                        val entries = linkedMapOf<String, String>()
+                        val payloadNames = plan.items.flatMapIndexed { i, capture ->
+                            capture.parts.indices.map { j -> objectName(i, j, capture) }
+                        }.toSet()
+                        clearInterruptedPublication(cache, payloadNames)
+                        val count = plan.items.sumOf { it.parts.size }
+                        var completed = 0
                         val journal = cache.resolve("journal.json")
                         fun checkpoint(state: String) {
                             val file = Files.createTempFile(cache, "journal-", ".tmp")
@@ -193,14 +267,9 @@ class DirectoryBackup {
                                     buildJsonObject {
                                             put("operation", id)
                                             put("status", state)
-                                            put(
-                                                "items",
-                                                buildJsonObject {
-                                                    entries.forEach { (name, status) ->
-                                                        put(name, status)
-                                                    }
-                                                },
-                                            )
+                                            put("planSha256", key)
+                                            put("payloadCount", count)
+                                            put("completedThisRun", completed)
                                         }
                                         .toString(),
                                 )
@@ -214,13 +283,10 @@ class DirectoryBackup {
                                 Files.deleteIfExists(file)
                             }
                         }
-                        plan.items.flatMap { it.parts }.forEach { entries[it.path] = "Pending" }
                         checkpoint("In progress")
-                        val output = Files.createTempDirectory(root, ".publishing-")
+                        val output = Files.createTempDirectory(cache, ".publishing-")
                         val created = mutableListOf<Path>()
                         var done = 0L
-                        var completed = 0
-                        val count = plan.items.sumOf { it.parts.size }
                         val started = System.nanoTime()
                         fun report(
                             phase: String,
@@ -250,19 +316,21 @@ class DirectoryBackup {
                         var currentItem: String? = null
                         var currentPart: String? = null
                         try {
-                            var needed = 0L
+                            val useLinks = supportsLinks(cache, output)
+                            var needed = Math.addExact(minimumManifestBytes, if (useLinks) 0 else total)
+                            val reusable = mutableSetOf<String>()
                             for ((i, c) in plan.items.withIndex()) for ((j, p) in
                                 c.parts.withIndex()) {
-                                if (
-                                    !Files.isRegularFile(
-                                        cache.resolve(objectName(i, j, c)),
-                                        LinkOption.NOFOLLOW_LINKS,
-                                    )
-                                )
-                                    needed = Math.addExact(needed, p.size)
+                                currentCoroutineContext().ensureActive()
+                                val name = objectName(i, j, c)
+                                val saved = cache.resolve(name)
+                                if (Files.isRegularFile(saved, LinkOption.NOFOLLOW_LINKS))
+                                    report("Checking staged file", p.path, 0)
+                                if (verified(saved, p)) reusable += name
+                                else needed = Math.addExact(needed, p.size)
                             }
-                            require(Files.getFileStore(root).usableSpace >= needed) {
-                                "Insufficient space for the selected files."
+                            require(usableSpace(root) >= needed) {
+                                "Insufficient destination space. Backup staging requires at least $needed bytes."
                             }
                             for ((i, c) in plan.items.withIndex()) {
                                 currentItem = c.choice.id
@@ -285,14 +353,12 @@ class DirectoryBackup {
                                         )
                                     val name = objectName(i, j, c)
                                     val saved = cache.resolve(name)
-                                    entries[p.path] = "Checking staged content"
-                                    checkpoint("In progress")
                                     report("Checking staged file", p.path, done)
                                     milestone(ExecutionStatus.VERIFYING, "Checking staged file")
-                                    val reused = verified(saved, p)
+                                    val reused = name in reusable
                                     if (!reused) {
                                         milestone(ExecutionStatus.TRANSFERRING, "Starting transfer")
-                                        require(Files.getFileStore(root).usableSpace >= p.size) {
+                                        require(usableSpace(root) >= p.size) {
                                             "Insufficient destination space."
                                         }
                                         val tmp = Files.createTempFile(cache, "transfer-", ".tmp")
@@ -333,9 +399,11 @@ class DirectoryBackup {
                                             require(verified(tmp, p)) {
                                                 "Size or SHA-256 mismatch for ${p.path}"
                                             }
+                                            // The verified file itself is the per-payload recovery checkpoint.
                                             Files.move(
                                                 tmp,
                                                 saved,
+                                                StandardCopyOption.ATOMIC_MOVE,
                                                 StandardCopyOption.REPLACE_EXISTING,
                                             )
                                         } finally {
@@ -349,12 +417,11 @@ class DirectoryBackup {
                                         )
                                     val file = output.resolve(name)
                                     created.add(file)
-                                    try {
-                                        Files.createLink(file, saved)
-                                    } catch (_: java.io.IOException) {
-                                        Files.copy(saved, file)
-                                    } catch (_: UnsupportedOperationException) {
-                                        Files.copy(saved, file)
+                                    if (!useLinks || !tryLink(file, saved)) {
+                                        require(usableSpace(root) >= p.size) {
+                                            "Insufficient destination space for a snapshot copy."
+                                        }
+                                        Files.copy(saved, file, LinkOption.NOFOLLOW_LINKS)
                                     }
                                     report("Verifying snapshot", p.path, done + p.size)
                                     milestone(ExecutionStatus.VERIFYING, "Verifying snapshot")
@@ -377,8 +444,6 @@ class DirectoryBackup {
                                     }
                                     done += p.size
                                     completed++
-                                    entries[p.path] = "Verified"
-                                    checkpoint("In progress")
                                     milestone(
                                         if (reused) ExecutionStatus.REUSED
                                         else ExecutionStatus.VERIFIED,
@@ -390,21 +455,32 @@ class DirectoryBackup {
                                     "APK components have different signing certificates."
                                 }
                             }
+                            var metadataRechecks = 0
+                            val describe = describeForFastRecheck
                             for (item in plan.items) {
                                 currentItem = item.choice.id
+                                val useMetadata = plan.fastBackup && describe != null && item.canRecheckMetadata()
                                 event(
                                     ExecutionEvent(
                                         item.choice.id,
                                         ExecutionStatus.VERIFYING,
-                                        "Rechecking source",
+                                        if (useMetadata) "Rechecking source metadata" else "Rechecking source",
+                                        warning = if (item.skippedUnsafePaths > 0)
+                                            "Skipped ${item.skippedUnsafePaths} unsupported path(s)." else null,
                                     )
                                 )
                                 report("Rechecking source", item.choice.id, done)
-                                require(recheck(item.choice) == item) {
+                                val unchanged = if (useMetadata) {
+                                    metadataRechecks++
+                                    item.matchesMetadata(checkNotNull(describe)(item.choice))
+                                } else recheck(item.choice) == item
+                                require(unchanged) {
                                     "Source changed. Review a fresh plan."
                                 }
                             }
                             currentItem = null
+                            if (metadataRechecks > 0)
+                                warnings += "Fast backup used size and modification time for the final source recheck. Changes with the same size and timestamp may go undetected."
                             val manifest =
                                 JsonObject(
                                     content +
@@ -412,6 +488,10 @@ class DirectoryBackup {
                                             "backupId" to JsonPrimitive(id),
                                             "createdAt" to JsonPrimitive(Instant.now().toString()),
                                             "signerCertificateSha256" to JsonObject(signatures),
+                                            "sourceRecheck" to JsonPrimitive(
+                                                if (metadataRechecks > 0) "metadata-for-eligible-shared-files"
+                                                else "sha256"
+                                            ),
                                             "warnings" to JsonArray(warnings.map(::JsonPrimitive)),
                                             "result" to
                                                 JsonPrimitive(
@@ -422,9 +502,9 @@ class DirectoryBackup {
                                 )
                             val file = output.resolve("manifest.json")
                             created.add(file)
-                            Files.writeString(
+                            Files.write(
                                 file,
-                                manifest.toString(),
+                                manifestBytes(manifest),
                                 StandardOpenOption.CREATE_NEW,
                             )
                             currentCoroutineContext().ensureActive()
@@ -436,6 +516,9 @@ class DirectoryBackup {
                                         item.choice.id,
                                         ExecutionStatus.VERIFIED,
                                         "Snapshot committed",
+                                        warning = if (plan.fastBackup && describe != null && item.canRecheckMetadata())
+                                            "Final recheck used size and modification time. Same-size changes with the same timestamp may go undetected."
+                                        else null,
                                     )
                                 )
                             }
@@ -466,13 +549,7 @@ class DirectoryBackup {
                         }
                         // Remove only the reviewed objects. Keep the lock inode stable for
                         // concurrent retries.
-                        plan.items.forEachIndexed { i, c ->
-                            c.parts.indices.forEach { j ->
-                                runCatching {
-                                    Files.deleteIfExists(cache.resolve(objectName(i, j, c)))
-                                }
-                            }
-                        }
+                        for (name in payloadNames) runCatching { Files.deleteIfExists(cache.resolve(name)) }
                     }
                 }
             BackupResult(snapshot, warnings)

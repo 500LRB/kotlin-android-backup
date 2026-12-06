@@ -158,6 +158,12 @@ class BackupFlowTest {
                             if (args.last() == "ez.other")
                                 "versionName=1.0\nversionCode=1\nsplits=[base]"
                             else "versionName=1.0\nversionCode=1\nsplits=[base, config.test]"
+                        args.drop(2) == listOf("shell", "-T", "sh") -> {
+                            val script = requireNotNull(request.input)
+                            Assert.assertTrue(script.contains("/data/app/base.apk") && script.contains("/data/app/split.apk"))
+                            val row = if (script.contains("sha256sum")) "$hash  -" else "${bytes.size} 123"
+                            "$row\n$row"
+                        }
                         "realpath" in args -> args.last().trim('\'')
                         "test" in args -> ""
                         "stat" in args ->

@@ -1,5 +1,13 @@
 # Implementation status
 
+## 2026-12-06 · Directory backup and restore maintenance
+
+The desktop settings offer larger bounded listings and manifests, and a fast final metadata recheck for eligible shared files. Backup keeps an atomic staging checkpoint per verified payload, probes hard-link support and budgets fallback copies. Restore reports the local staging requirement, accepts an alternate staging directory, and attempts to preserve and verify personal-file modification times. APK compatibility reuses staged APK results and signer checks tied to freshly read device hashes.
+
+`./gradlew --offline clean build` passed all 58 Linux tests, with 46 foundation tests and 12 desktop tests. Regression fixtures cover large listings and manifest import, omitted unsafe names, fast-mode integrity, cancellation and restart, copy fallback, insufficient staging space, old timestamps and changed restore targets. Physical devices, Windows execution and real network or removable filesystems were unavailable for this run. Android timestamp support and transfer speed were tested with fixtures only.
+
+A Linux benchmark using the production writer, 3,000 synthetic empty files and three runs after a 100-file warm-up measured a median of 4.36 seconds on `c1e6544` and 0.75 seconds with the changes. JVM bytes passed to write calls fell from 1,108,529,598 to 602,848, including manifest and journal writes. A signed two-APK replacement fixture recorded 96 versus 64 ADB commands and three versus one transfers of the installed base APK. Both runs read eight installed payload hashes across review, execution and readback. These measurements use synthetic files and a simulated ADB target.
+
 ## 2026-12-02 · Live execution queues
 
 Backup and Restore share an execution queue with item status, expandable components, optional following of the active item and an expandable diagnostic log. Backup shows transfer progress, snapshot verification, staged-file reuse and signing warnings from the engine. Restore shows staging, installation or file transfer, and target verification using the same queue. Both keep the persistent progress and cancellation controls. The current run’s item results and log stay in the workflow after completion, failure or user cancellation, until the user leaves the results or starts a fresh review.

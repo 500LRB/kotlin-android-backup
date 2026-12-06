@@ -16,6 +16,7 @@ class RoundTripTest {
     private val app = "example.restorefixture"
     private val session = DeviceSession("target", 7)
     private val document = "/storage/emulated/0/Documents/test file.txt"
+    private val originalTimestamp = 1_700_000_000L
 
     private fun hash(bytes: ByteArray) =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -48,7 +49,7 @@ class RoundTripTest {
                     ),
                     Capture(
                         Choice(source, "Documents", true),
-                        listOf(part("$source/test file.txt")),
+                            listOf(part("$source/test file.txt").copy(modifiedSeconds = originalTimestamp)),
                         directories = listOf(source, "$source/empty"),
                     ),
                 ),
@@ -66,18 +67,25 @@ class RoundTripTest {
 
     private inner class Target : CommandRunner {
         val files = mutableMapOf<String, ByteArray>()
+        val times = mutableMapOf<String, Long>()
+        val localPushes = mutableListOf<Path>()
         val dirs = mutableSetOf("/storage/emulated/0", "/storage/emulated/0/Documents")
         var writes = 0
         var currentUser = "0"
         var installed = false
         var damagePush = false
+        var rejectTimestamp = false
+        var timestampWrites = 0
+        var signerPulls = 0
+        var installedHashes = 0
 
-        fun engine(api: String = "34") =
+        fun engine(api: String = "34", space: (Path) -> Long = { Long.MAX_VALUE }) =
             RestoreEngine(
                 Inspection(session, mapOf("API level" to api), RootState.UNKNOWN, 0, emptyList()),
                 0,
                 Installation(Path.of("adb"), "1.0.41", null),
                 this,
+                usableStagingSpace = space,
             )
 
         override suspend fun execute(request: Command): Reply {
@@ -90,22 +98,39 @@ class RoundTripTest {
                 when (a.first()) {
                     "get-serialno" -> "target"
                     "install-multiple" -> {
-                        assertEquals(listOf("--user", "0"), a.subList(1, 3))
-                        assertEquals(5, a.size)
+                        val arguments = a.drop(1).dropWhile { it == "-r" }
+                        assertEquals(listOf("--user", "0"), arguments.take(2))
+                        assertEquals(4, arguments.size)
                         writes++
                         installed = true
                         for ((i, name) in listOf("base", "feature").withIndex()) files[
-                            "/data/app/$name.apk"] = Files.readAllBytes(Path.of(a[i + 3]))
+                            "/data/app/$name.apk"] = Files.readAllBytes(Path.of(arguments[i + 2]))
                         "Success"
+                    }
+                    "exec-out" -> {
+                        signerPulls++
+                        Files.write(requireNotNull(request.transfer).file, files.getValue(a.last()))
+                        ""
                     }
                     "push" -> {
                         writes++
+                        localPushes += listOf(Path.of(a[1]))
                         files[a.last()] =
                             if (damagePush) byteArrayOf(0) else Files.readAllBytes(Path.of(a[1]))
                         ""
                     }
                     "shell" ->
                         when (a[1]) {
+                            "-T" -> {
+                                assertEquals("sh", a[2])
+                                val script = requireNotNull(request.input)
+                                val parts = listOf("/data/app/base.apk", "/data/app/feature.apk")
+                                if (script.contains("sha256sum")) installedHashes += parts.size
+                                parts.joinToString("\n") {
+                                    val bytes = files.getValue(it)
+                                    if (script.contains("stat")) "${bytes.size} 123" else hash(bytes) + "  -"
+                                }
+                            }
                             "am" -> currentUser
                             "pm" ->
                                 if (a[2] == "list") {
@@ -124,7 +149,10 @@ class RoundTripTest {
                             }
                             "mv" -> {
                                 writes++
-                                files[path(a.last())] = files.remove(path(a[a.lastIndex - 1]))!!
+                                val from = path(a[a.lastIndex - 1])
+                                val to = path(a.last())
+                                files[to] = files.remove(from)!!
+                                times.remove(from)?.let { times[to] = it }
                                 ""
                             }
                             "rm" -> {
@@ -132,7 +160,16 @@ class RoundTripTest {
                                 ""
                             }
                             "sha256sum" -> hash(files.getValue(path(a.last()))) + "  -"
-                            "stat" -> "${files.getValue(path(a.last())).size} 123"
+                            "stat" -> if (a[3] == "'%Y'") times[path(a.last())]?.toString().orEmpty()
+                                else "${files.getValue(path(a.last())).size} 123"
+                            "TZ=UTC0" -> {
+                                assertEquals(listOf("touch", "-c", "-m", "-t", "202311142213.20"), a.subList(2, 7))
+                                assertTrue(path(a.last()).substringAfterLast('/').startsWith(".restore-"))
+                                timestampWrites++
+                                if (rejectTimestamp) return Reply(1, "", "unsupported")
+                                times[path(a.last())] = originalTimestamp
+                                ""
+                            }
                             "test" -> ""
                             else -> {
                                 check(a[1].startsWith("if [ -L "))
@@ -170,6 +207,7 @@ class RoundTripTest {
         assertTrue(target.installed)
         assertArrayEquals("existing".toByteArray(), target.files[document])
         assertArrayEquals(body, target.files["$document.restored"])
+        assertEquals(originalTimestamp, target.times["$document.restored"])
         assertTrue("/storage/emulated/0/Documents/empty" in target.dirs)
         assertTrue("Verifying installed APKs" in phases && "Verifying restored file" in phases)
         assertEquals(3, results.count { it.outcome == "Verified" })
@@ -240,5 +278,79 @@ class RoundTripTest {
             Files.writeString(manifest, changed)
             assertTrue(runCatching { importDirectory(root) }.isFailure)
         }
+    }
+
+    @Test
+    fun timestampLimitsWarnAndOlderManifestsRestoreWithoutTouch() = runBlocking {
+        val root = backup()
+        val target = Target().apply { rejectTimestamp = true }
+        val engine = target.engine()
+        val file = importDirectory(root).items.single { it.kind == Kind.FILE }
+        assertEquals(originalTimestamp, file.parts.single().part.modifiedSeconds)
+        val results = mutableListOf<ItemResult>()
+        engine.execute(engine.review(listOf(file)) {}, mapOf(file.id to Decision.RESTORE), {}, results::add)
+        assertArrayEquals(body, target.files[document])
+        assertEquals("Verified with warnings", results.single().outcome)
+        assertTrue(results.single().warning.orEmpty().contains("modification time"))
+
+        val manifest = root.resolve("manifest.json")
+        Files.writeString(manifest, Files.readString(manifest).replace(Regex(",\"modifiedSeconds\":(?:null|-?[0-9]+)"), ""))
+        val older = importDirectory(root).items.single { it.kind == Kind.FILE }
+        assertNull(older.parts.single().part.modifiedSeconds)
+        val fresh = Target()
+        val anotherEngine = fresh.engine()
+        anotherEngine.execute(anotherEngine.review(listOf(older)) {}, mapOf(older.id to Decision.RESTORE), {}, {})
+        assertArrayEquals(body, fresh.files[document])
+        assertEquals(0, fresh.timestampWrites)
+    }
+
+    @Test
+    fun restorePreflightsSelectedBytesAndUsesChosenStagingDirectory() = runBlocking {
+        val file = importDirectory(backup()).items.single { it.kind == Kind.FILE }
+        val target = Target()
+        val staging = tmp.newFolder("alternate").toPath().toRealPath()
+        var free = body.size.toLong() - 1
+        val engine = target.engine(space = { path -> assertEquals(staging, path); free })
+        val review = engine.review(listOf(file)) {}
+        val decisions = mapOf(file.id to Decision.RESTORE)
+        assertEquals(body.size.toLong(), restoreStagingBytes(review, decisions))
+        val failure = runCatching { engine.execute(review, decisions, {}, {}, {}, staging) }.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("requires ${body.size} bytes"))
+        assertEquals(0, target.writes)
+        assertEquals(0, staging.toFile().list()!!.size)
+        free++
+        engine.execute(review, decisions, {}, {}, {}, staging)
+        assertTrue(target.localPushes.single().startsWith(staging))
+        assertEquals(0, staging.toFile().list()!!.size)
+    }
+
+    @Test
+    fun replacementReusesVerifiedSignersButRechecksInstalledBytesBeforeWriting() = runBlocking {
+        val item = importDirectory(backup()).items.single { it.kind == Kind.APK }
+        fun installedTarget() = Target().apply {
+            installed = true
+            files["/data/app/base.apk"] = apk("base")
+            files["/data/app/feature.apk"] = apk("base") // same signer, a different installed set
+        }
+        val target = installedTarget()
+        val engine = target.engine()
+        val plan = engine.review(listOf(item)) {}
+        assertTrue(Decision.REPLACE in plan.single().options)
+        engine.execute(plan, mapOf(item.id to Decision.REPLACE), {}, {})
+        assertEquals(1, target.signerPulls)
+        assertEquals(8, target.installedHashes) // two components at review, preflight, write boundary and readback
+        assertEquals(1, target.writes)
+
+        val changed = installedTarget()
+        val secondEngine = changed.engine()
+        val reviewed = secondEngine.review(listOf(item)) {}
+        val result = runCatching {
+            secondEngine.execute(reviewed, mapOf(item.id to Decision.REPLACE), { progress ->
+                if (progress.phase == "Rechecking target") changed.files["/data/app/feature.apk"] = body
+            }, {})
+        }
+        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("Target changed"))
+        assertEquals(0, changed.writes)
+        assertEquals(1, changed.signerPulls)
     }
 }
