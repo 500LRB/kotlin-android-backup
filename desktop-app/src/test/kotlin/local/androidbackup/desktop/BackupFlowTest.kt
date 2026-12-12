@@ -192,6 +192,11 @@ class BackupFlowTest {
             )
         openWizard(flow)
         ui.waitUntil(10000) {
+            ui.onAllNodesWithText("Version 1.0", substring = true).fetchSemanticsNodes().size == 2
+        }
+        Assert.assertEquals(0, previews.get())
+        ui.onNodeWithContentDescription("Select APK for example.fixture").performClick()
+        ui.waitUntil(10000) {
             ui.onAllNodesWithContentDescription("Field Notes app icon")
                 .fetchSemanticsNodes()
                 .isNotEmpty()
@@ -202,7 +207,6 @@ class BackupFlowTest {
         ui.onNodeWithText("ez.other").assertDoesNotExist()
         search.performTextClearance()
         ui.onNodeWithContentDescription("App data for example.fixture").assertIsNotEnabled()
-        ui.onNodeWithContentDescription("Select APK for example.fixture").performClick()
         val selectAll = ui.onNodeWithContentDescription("Select all User apps")
         selectAll.assert(
             SemanticsMatcher.expectValue(

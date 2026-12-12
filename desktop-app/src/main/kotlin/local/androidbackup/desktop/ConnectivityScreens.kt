@@ -66,6 +66,22 @@ internal fun Settings(s: ScreenState, send: (Action) -> Unit, browse: () -> Stri
             Detail("Uses size and modification time for the final recheck of eligible personal files. Same-size changes with the same timestamp can go undetected. APKs retain the full recheck.")
         }
         Panel {
+            Heading("Saved device profiles")
+            Detail("Last known information only. Removing a profile clears its saved app previews. Backups and the current session are unchanged.")
+            if (s.savedDevices.isEmpty()) Detail("No saved devices.")
+            s.savedDevices.forEach { device ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(device.description)
+                        Detail("Last known • ${device.seen} • ${device.key.take(8)}")
+                    }
+                    TextButton({ send(Action.ForgetDevice(device.key)) }, enabled = !transferBusy) {
+                        Text("Remove profile")
+                    }
+                }
+            }
+        }
+        Panel {
             Heading("Advanced compatibility")
             SelectionToggle("Experimental legacy Android support", "Experimental legacy Android support",
                 s.prefs.experimentalLegacy, !transferBusy && !s.rebooting) { send(Action.ExperimentalLegacy(it)) }

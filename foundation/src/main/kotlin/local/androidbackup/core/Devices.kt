@@ -45,7 +45,9 @@ data class Capability(val method: Access, val availability: Availability, val re
 data class Feature(val name: String, val backup: Capability, val restore: Capability)
 data class Inspection(
     val target: DeviceSession, val fields: Map<String, String?>, val root: RootState,
-    val packageCount: Int?, val warnings: List<String>
+    val packageCount: Int?, val warnings: List<String>,
+    // Local presentation cache only. Excluded from fields, reports and portable snapshots.
+    val profileKey: String? = null,
 ) {
     fun report(): String = buildString {
         fields.forEach { (key, value) -> appendLine("$key: ${value ?: "Unknown"}") }

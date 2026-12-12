@@ -138,9 +138,18 @@ class DirectoryBackup internal constructor(
     private val usableSpace: (Path) -> Long,
     private val link: (Path, Path) -> Unit,
     private val sync: StorageSync = HostSync,
+    private val previews: (suspend (Capture, Path) -> AppPreview?)? = null,
 ) {
     constructor(describeForFastRecheck: (suspend (Choice) -> ItemInfo)? = null) : this(
         describeForFastRecheck, { Files.getFileStore(it).usableSpace }, { file, saved -> Files.createLink(file, saved) },
+    )
+
+    constructor(
+        previews: suspend (Capture, Path) -> AppPreview?,
+        describeForFastRecheck: (suspend (Choice) -> ItemInfo)? = null,
+    ) : this(
+        describeForFastRecheck, { Files.getFileStore(it).usableSpace }, { file, saved -> Files.createLink(file, saved) },
+        previews = previews,
     )
 
     private fun tryLink(file: Path, saved: Path) = try {
@@ -259,7 +268,10 @@ class DirectoryBackup internal constructor(
                         val payloadNames = plan.items.flatMapIndexed { i, capture ->
                             capture.parts.indices.map { j -> objectName(i, j, capture) }
                         }.toSet()
-                        clearInterruptedPublication(cache, payloadNames)
+                        val thumbnails = plan.items.mapIndexedNotNull { i, item ->
+                            if (item.choice.category.endsWith("apps")) thumbnailName(i) else null
+                        }
+                        clearInterruptedPublication(cache, payloadNames + thumbnails)
                         val count = plan.items.sumOf { it.parts.size }
                         var completed = 0
                         val journal = cache.resolve("journal.json")
@@ -340,6 +352,8 @@ class DirectoryBackup internal constructor(
                             require(usableSpace(root) >= needed) {
                                 "Insufficient destination space. Backup staging requires at least $needed bytes."
                             }
+                            val collected = mutableMapOf<Int, AppPreview>()
+                            var thumbnailBudget = MAX_THUMBNAILS
                             for ((i, c) in plan.items.withIndex()) {
                                 currentItem = c.choice.id
                                 val packageSigners = mutableSetOf<List<String>>()
@@ -468,6 +482,22 @@ class DirectoryBackup internal constructor(
                                 require(packageSigners.size <= 1) {
                                     "APK components have different signing certificates."
                                 }
+                                if (previews != null && c.choice.category.endsWith("apps")) {
+                                    val base = c.parts.indexOfFirst { it.path.endsWith("/base.apk") }
+                                        .takeIf { it >= 0 } ?: if (c.parts.size == 1) 0 else continue
+                                    val preview = try {
+                                        previews(c, output.resolve(objectName(i, base, c)))
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        null // Presentation failures cannot invalidate a verified APK set.
+                                    } ?: continue
+                                    val size = preview.png?.size ?: 0
+                                    if (size <= thumbnailBudget) {
+                                        collected[i] = preview
+                                        thumbnailBudget -= size
+                                    } else if (preview.label != null) collected[i] = AppPreview(preview.label, null)
+                                }
                             }
                             var metadataRechecks = 0
                             val describe = describeForFastRecheck
@@ -514,11 +544,15 @@ class DirectoryBackup internal constructor(
                                                 ),
                                         )
                                 )
+                            val finalManifest = if (collected.isEmpty()) manifest else addPreviews(
+                                manifest, manifestLimit - manifestBytes(manifest).size,
+                                collected, output, created, sync,
+                            )
                             val file = output.resolve("manifest.json")
                             created.add(file)
                             Files.write(
                                 file,
-                                manifestBytes(manifest),
+                                manifestBytes(finalManifest),
                                 StandardOpenOption.CREATE_NEW,
                             )
                             sync.file(file)

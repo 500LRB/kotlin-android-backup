@@ -14,6 +14,7 @@ class InspectionTest {
         var uid = "2000"
         var serial = "SECOND"
         var user = "10"
+        var androidId = "null"
         var switchUser = false
         var rootReply = Reply(1, "", "Permission denied")
         var suLookup = Reply(0, "/system/bin/su", "")
@@ -30,6 +31,7 @@ class InspectionTest {
             return when (args.drop(2).joinToString(" ")) {
                 "get-serialno" -> ok(serial)
                 "features" -> ok("shell_v2\nstat_v2")
+                "shell settings --user $user get secure android_id" -> ok(androidId)
                 "shell getprop ro.product.model" -> ok("Test phone")
                 "shell getprop ro.build.version.sdk" -> ok(api)
                 "shell getprop ro.product.cpu.abi" -> ok("armeabi-v7a")
@@ -51,6 +53,27 @@ class InspectionTest {
             }
         }
         fun bridge() = AndroidBridge(Installation(Path.of("adb"), "1.0.41", null), this)
+    }
+
+    @Test fun localProfileIdentityIsIndependentOfTransportAndScopedToDeviceAndUser() = runBlocking {
+        val phone = Phone()
+        suspend fun inspect() = phone.bridge().inspect(target.copy(serial = phone.serial), false) {}
+        assertNull(inspect().profileKey)
+        phone.androidId = "9774d56d682e549c"
+        assertNull(inspect().profileKey)
+        phone.androidId = "abcdef0123456789"
+        val usb = inspect()
+        assertNotNull(usb.profileKey)
+        assertFalse(usb.report().contains(phone.androidId))
+        assertFalse(usb.report().contains(requireNotNull(usb.profileKey)))
+        phone.serial = "192.0.2.1:5555"
+        phone.inventory = "${phone.serial} device transport_id:17"
+        assertEquals(usb.profileKey, inspect().profileKey)
+        phone.user = "11"
+        assertNotEquals(usb.profileKey, inspect().profileKey)
+        phone.user = "10"
+        phone.androidId = "fedcba9876543210"
+        assertNotEquals(usb.profileKey, inspect().profileKey)
     }
 
     @Test fun legacyInspectionRequiresOptInAndNeverGuessesTheActiveProfile() = runBlocking {

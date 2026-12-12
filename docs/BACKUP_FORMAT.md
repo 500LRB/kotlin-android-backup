@@ -10,6 +10,7 @@ A completed snapshot is a backup-UUID directory containing manifest.json and ord
 | items | Reviewed package, file or folder selections. Selecting a folder includes eligible descendants once. |
 | directories, parts | Original directory paths, including empty folders, and captured files. Each part maps an Android path to a relative payload filename, byte count, optional modification time in Unix seconds and SHA-256. |
 | versionCode, versionName, primaryAbi, splitNames | Package-manager metadata where available. APKs preserve their original bytes. Private app data is excluded. |
+| preview | Optional per-application object with a label, a thumbnail reference or both |
 | signerCertificateSha256 | Relative APK filename mapped to signer certificate digests verified by Android’s apksig library. An empty list produces a warning. |
 | sourceRecheck | `sha256` for a full final source recheck or `metadata-for-eligible-shared-files` when fast backup used a metadata-only final check. Older v1 manifests may omit this field. |
 | result, warnings | Final classification and individual warnings |
@@ -17,6 +18,12 @@ A completed snapshot is a backup-UUID directory containing manifest.json and ord
 Generated payload filenames use item and component indices to avoid host filename restrictions and case collisions. Resolve them relative to the manifest directory. Original Android paths are metadata. The directory importer validates the format version, relative object names, original public-folder scope, sizes and hashes before review.
 
 Backup creation allows manifests up to 8 MiB by default or 32 MiB with **Allow large backups**. The setting also increases the stdout limit for each file and directory listing from 2 MiB to 16 MiB. Each folder listing is limited to 200,000 eligible entries. An overflow fails the listing. Current releases import manifests up to 32 MiB regardless of the setting. Older releases with an 8 MiB limit require an update for larger manifests.
+
+## Portable app previews
+
+The optional `items[i].preview.label` is a nonblank string of at most 160 UTF-16 code units without control characters, directional overrides or isolates. The optional `thumbnail` object contains `file` (exactly `icon-i.png` using the zero-based manifest item index), `size` in bytes and lowercase hex `sha256`. Images are non-interlaced 8-bit RGBA PNGs with only IHDR, IDAT and IEND chunks, at most 48 × 48 pixels and 16 KiB each. The total image budget is 16 MiB. The writer may omit optional data to respect these and the manifest limits.
+
+The writer verifies and forces thumbnails inside the atomic publication directory. They do not change the plan key, component counts or APK signatures. Import rejects malformed references, links, missing referenced files, size or digest mismatches and unsupported images. Unavailable previews are omitted at creation. Earlier v1 snapshots remain readable. When no saved preview exists, Restore tries the original bounded APK parser and otherwise uses the package ID and generic icon. The label and artwork are untrusted display data. Restore still validates the APK identity, split set and signing certificates independently.
 
 ## Verification and recovery
 

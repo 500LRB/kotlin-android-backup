@@ -19,6 +19,7 @@ fun main() {
     val config = (if (windows) env["APPDATA"] else env["XDG_CONFIG_HOME"])?.let(Path::of)?.takeIf(Path::isAbsolute)
         ?: home.resolve(if (windows) "AppData/Roaming" else ".config")
     val appDir = config.resolve(Product.id)
+    val profiles = DeviceProfiles(appDir.resolve("profiles"))
     val settings = PreferenceFile(appDir.resolve("preferences.properties"))
     val loaded = runCatching { settings.load() }
     val runner = HostRunner()
@@ -31,7 +32,7 @@ fun main() {
             val scope = rememberCoroutineScope()
             val workspace = remember {
                 Workspace(scope, loaded.getOrDefault(Preferences()), if (loaded.isFailure) "Could not load saved preferences." else null,
-                    discovery::find, { AndroidBridge(it, runner) }, { withContext(Dispatchers.IO) { settings.save(it) } })
+                    discovery::find, { AndroidBridge(it, runner) }, { withContext(Dispatchers.IO) { settings.save(it) } }, profiles = profiles)
             }
             val screen by workspace.state.collectAsState()
             val inspected = screen.info
@@ -81,7 +82,7 @@ fun main() {
                         key(large, fast) {
                             val flow = remember {
                                 val source = local.androidbackup.backup.BackupSource(inspected.target, user, installation, runner, legacy, large)
-                                BackupWorkflow(source, inspected, large, fast)
+                                BackupWorkflow(source, inspected, large, fast, profiles)
                             }
                             BackupContent(flow, {
                                 backupStarted = false

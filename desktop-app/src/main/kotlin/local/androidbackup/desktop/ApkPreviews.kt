@@ -2,55 +2,111 @@ package local.androidbackup.desktop
 
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.zip.ZipFile
 import javax.imageio.ImageIO
+import javax.imageio.stream.MemoryCacheImageInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import local.androidbackup.backup.AppPreview
 import local.androidbackup.backup.BackupSource
+import local.androidbackup.backup.Capture
 import local.androidbackup.backup.Choice
 import local.androidbackup.backup.FileInfo
 import net.dongliu.apk.parser.ApkFile
 
-/** Session-only presentation cache. Backup planning and verification always read the source. */
-internal class ApkPreviews(private val source: BackupSource) {
-    private data class Key(val item: Choice, val version: String?, val base: FileInfo)
+private const val TRANSFER_LIMIT = 16L * 1024 * 1024
+private const val LOCAL_APK_LIMIT = 128L * 1024 * 1024
 
+internal fun AppPreview.badge() = AppBadge(label, png?.let {
+    ImageIO.read(MemoryCacheImageInputStream(it.inputStream())).toComposeImageBitmap()
+})
+
+/** Inventory can read matching cached artwork. Only explicit selection can fetch an APK. */
+internal class ApkPreviews(
+    private val source: BackupSource,
+    private val profiles: DeviceProfiles? = null,
+    private val profileKey: String? = null,
+) {
     private val lock = Mutex()
-    private val cache = LinkedHashMap<Key, AppBadge?>(16, 0.75f, true)
+    private val cache = LinkedHashMap<String, CachedPreview>(16, 0.75f, true)
 
-    suspend fun load(item: Choice, version: String?, files: List<FileInfo>): AppBadge? {
-        val base = files.firstOrNull { it.path.endsWith("/base.apk") } ?: files.singleOrNull()
-        if (base == null || base.size !in 1..16L * 1024 * 1024) return null
-        val key = Key(item, version, base)
-        return lock.withLock {
-            if (cache.containsKey(key)) return@withLock cache[key]
-            val badge =
-                try {
-                    withContext(Dispatchers.IO) { read(base) }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    return@withLock null // A transient read failure can be retried.
-                }
-            cache[key] = badge
-            if (cache.size > 256) cache.remove(cache.keys.first())
-            badge
-        }
+    suspend fun candidates(inventory: List<Choice>): List<Choice> = withContext(Dispatchers.IO) {
+        if (profileKey == null || profiles == null) emptyList()
+        else runCatching { profiles.candidates(profileKey, inventory) }.getOrDefault(emptyList())
     }
 
-    private suspend fun read(base: FileInfo): AppBadge? {
+    suspend fun load(item: Choice, version: String?, files: List<FileInfo>, selected: Boolean): AppBadge? =
+        withContext(Dispatchers.IO) { resolve(item, version, files, selected)?.badge() }
+
+    suspend fun reviewed(item: Capture): AppBadge? =
+        withContext(Dispatchers.IO) { fromCapture(item, null)?.badge() }
+
+    suspend fun fromCapture(item: Capture, verifiedBase: Path?): AppPreview? {
+        val base = item.parts.firstOrNull { it.path.endsWith("/base.apk") }
+            ?: item.parts.singleOrNull() ?: return null
+        return resolve(item.choice, item.version, item.parts.map { FileInfo(it.path, it.size, it.modifiedSeconds) },
+            selected = false, expectedHash = base.hash, local = verifiedBase)
+    }
+
+    private suspend fun resolve(
+        item: Choice, version: String?, files: List<FileInfo>, selected: Boolean,
+        expectedHash: String? = null, local: Path? = null,
+    ): AppPreview? = lock.withLock {
+        val base = files.firstOrNull { it.path.endsWith("/base.apk") } ?: files.singleOrNull()
+            ?: return@withLock null
+        val device = profileKey?.takeIf { version != null && files.all { it.modifiedSeconds != null } }
+        val key = digest(buildString {
+            appendLine(device)
+            appendLine(item.id)
+            appendLine(item.category)
+            appendLine(version)
+            for (file in files) {
+                appendLine(file.path)
+                appendLine(file.size)
+                appendLine(file.modifiedSeconds)
+            }
+        }.encodeToByteArray())
+        val cached = cache[key] ?: device?.let {
+            runCatching { profiles?.lookup(it, item.id, key) }.getOrNull()
+        }
+        val entry = if (cached != null && (expectedHash == null || cached.hash == expectedHash)) cached
+        else {
+            val fresh = try {
+                when {
+                    local != null -> readApkPreview(local, LOCAL_APK_LIMIT)?.let {
+                        CachedPreview(requireNotNull(expectedHash), it)
+                    }
+                    selected && base.size in 1..TRANSFER_LIMIT -> download(base)
+                    else -> null
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null // Unreadable APKs and unsupported resources are optional.
+            } ?: return@withLock null
+            if (device != null) runCatching { profiles?.save(device, item.id, key, fresh) }
+            fresh
+        }
+        cache[key] = entry
+        if (cache.size > 256) cache.remove(cache.keys.first())
+        entry.preview
+    }
+
+    private suspend fun download(base: FileInfo): CachedPreview? {
         val temp = Files.createTempFile("app-preview-", ".apk")
         return try {
             source.copyPreview(base, temp)
             if (Files.size(temp) != base.size) return null
-            readApkBadge(temp)
+            val preview = readApkPreview(temp) ?: return null
+            CachedPreview(digest(Files.readAllBytes(temp)), preview)
         } finally {
             try {
                 Files.deleteIfExists(temp)
@@ -61,10 +117,12 @@ internal class ApkPreviews(private val source: BackupSource) {
     }
 }
 
-internal fun readApkBadge(file: Path): AppBadge? {
+internal fun readApkBadge(file: Path) = readApkPreview(file)?.badge()
+
+private fun readApkPreview(file: Path, limit: Long = TRANSFER_LIMIT): AppPreview? {
     if (
         !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) ||
-            Files.size(file) !in 1..16L * 1024 * 1024
+            Files.size(file) !in 1..limit
     )
         return null
     return ZipFile(file.toFile()).use { zip ->
@@ -85,7 +143,7 @@ internal fun readApkBadge(file: Path): AppBadge? {
                 } catch (_: Exception) {
                     null
                 }
-            AppBadge(name, icon)
+            if (name == null && icon == null) null else AppPreview(name, icon)
         }
     }
 }
@@ -123,7 +181,9 @@ private fun readIcon(apk: ApkFile, zip: ZipFile) =
                         } finally {
                             graphics.dispose()
                         }
-                        thumbnail.toComposeImageBitmap()
+                        ByteArrayOutputStream().use { bytes ->
+                            if (ImageIO.write(thumbnail, "png", bytes)) bytes.toByteArray() else null
+                        }
                     } finally {
                         reader.dispose()
                     }

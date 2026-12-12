@@ -1,5 +1,13 @@
 # Implementation status
 
+## 2026-12-12 · Portable app previews and device profiles (#25 and #26)
+
+**#25** adds optional version 1 application labels and checked PNG thumbnails. Restore prefers the saved preview. Tests move the snapshot, remove the profile, verify that the APK parser is bypassed, exercise legacy fallback and reject unsafe, damaged and oversized metadata. Preview failures during extraction leave the APK backup available. Referenced thumbnails must pass integrity checks. [Snapshot format](BACKUP_FORMAT.md#portable-app-previews)
+
+**#26** adds last-known device summaries and on-demand previews under Settings → Saved device profiles. The selector can refresh metadata for unselected apps without fetching APKs. Tests cover restart, disconnection, removal, transport changes, distinct users and devices, source changes, preview transfer counts and reuse of a verified local APK larger than 16 MiB. A valid shell-visible Android ID and confirmed user are required for persistence. [Profile handling](SECURITY.md#local-device-profiles)
+
+All 71 tests passed on Linux with JDK 21, including 54 foundation and 17 desktop tests. No tests were skipped. These runs used ADB fixtures and temporary host files. Hardware, OEM Android ID behavior and Windows remain unverified.
+
 ## 2026-12-12 · Directory backup durability (#24)
 
 Directory publication now forces verified payloads, manifests and recovery journals and synchronizes directory changes on Linux. The writer reports a warning on Windows and preserves the snapshot and recovery files if completion fails after publication. [Guarantees and limitations](BACKUP_FORMAT.md#host-power-loss)

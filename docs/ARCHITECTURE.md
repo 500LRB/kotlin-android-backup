@@ -13,7 +13,7 @@ The Gradle version catalog is the source of truth for dependency and plugin vers
 
 A selectable session requires an authorized row with a unique serial and positive transport ID. The bridge checks the current roster and reads the serial from that transport before probing. Every device command uses `-t` with the selected transport ID. Inspection revalidates identity and current user before publishing results. The optional root-manager check repeats both checks before asking for approval. Observed absence, ambiguity, lost authorization, a replaced transport or a failed roster refresh invalidates the selection and any active inspection.
 
-The runner uses argument vectors, drains both pipes concurrently and allows four concurrent clients. Captured streams default to 512 KiB. Folder listings use a higher, bounded stdout budget and strict UTF-8 decoding. Commands have individual timeouts. Cancellation terminates the client. The current inspection is read-only and transient. Binary transfers stream into temporary files, cap output at the reviewed size and report byte counts.
+The runner uses argument vectors, drains both pipes concurrently and allows four concurrent clients. Captured streams default to 512 KiB. Folder listings use a higher, bounded stdout budget and strict UTF-8 decoding. Commands have individual timeouts. Cancellation terminates the client. Inspection is read-only on the device. Authorization remains session-scoped. Binary transfers stream into temporary files, cap output at the reviewed size and report byte counts.
 
 ## Persistence and extension points
 
@@ -27,7 +27,9 @@ The backup section shares the desktop shell and is scoped to an inspected transp
 
 For multiple files on the standard ADB path, bounded shell batches check canonical paths and sizes and collect SHA-256 for small files. Each batch is scoped to the selected transport. Transfers retain the device and profile checks. Legacy compatibility falls back to individual queries.
 
-The selector and review load labels and supported raster icons lazily. The inspected session keeps a bounded preview cache keyed by package, version, base file path, size and modification time. Previews use a temporary base APK copy of up to 16 MiB and remove it after reading. The preview cache is separate from planning, transfer and verification. Missing or unsupported artwork uses a themed APK badge.
+The selector refreshes inventory, versions and sizes without downloading APKs. It looks up previously cached apps even off screen. Only selected apps can request a temporary base APK for presentation, capped at 16 MiB. Review and snapshot creation check the cached base digest against the reviewed APK hash. Missing previews can be collected from the verified local base APK up to 128 MiB, with the same manifest, resource and image limits. Unsupported resources retain generic fallbacks.
+
+`ApkPreviews` shares results between selection, review, the optional local profile and the snapshot writer. Profile records in the configuration directory’s `profiles` subdirectory are atomically replaceable, disposable files. Each source key covers the device and Android user, package, category, version code and every component path, size and modification time. Missing version or timestamps disable persistent preview reuse. The importer has no dependency on these records.
 
 ## Directory restore
 

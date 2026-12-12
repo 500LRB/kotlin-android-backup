@@ -263,6 +263,7 @@ class DirectoryBackupTest {
                     .substringBefore(' ')
                 name.startsWith("transfer-") -> "new"
                 name == "manifest.json" -> "manifest"
+                name.endsWith(".png") -> "thumbnail"
                 path.parent.fileName.toString().startsWith(".publishing-") -> "copy"
                 else -> "reused"
             })
@@ -330,5 +331,79 @@ class DirectoryBackupTest {
         val saved = save(RecordingSync().apply { supportsDirectories = false })
         assertTrue(saved.durabilityWarning in saved.warnings)
         assertTrue(Files.readString(saved.directory.resolve("manifest.json")).contains("Power-loss"))
+    }
+
+    private fun thumbnail(width: Int = 32): ByteArray {
+        val image = java.awt.image.BufferedImage(width, 32, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        return java.io.ByteArrayOutputStream().use {
+            javax.imageio.ImageIO.write(image, "png", it)
+            it.toByteArray()
+        }
+    }
+
+    @Test
+    fun thumbnailsAreForcedBeforePublicationAndRetryDoesNotDependOnThePreview() = runBlocking {
+        val sync = RecordingSync().apply { failAt = "thumbnail" }
+        var label = "First"
+        val writer = DirectoryBackup(null, { Long.MAX_VALUE }, { _, _ -> throw UnsupportedOperationException() },
+            sync, previews = { _, _ -> AppPreview(label, thumbnail()) })
+        val failed = runCatching {
+            writer.write(root, plan, { _, file, _ -> Files.write(file, bytes) }, { item }, {})
+        }
+        assertEquals("thumbnail", failed.exceptionOrNull()?.message)
+        assertEquals(0, committed())
+        label = "Retry"
+        sync.failAt = null
+        val saved = writer.write(root, plan, { _, _, _ -> error("Unexpected transfer") }, { item }, {})
+        assertTrue(sync.calls.lastIndexOf("thumbnail") < sync.calls.indexOf("manifest"))
+        val preview = importDirectory(saved.directory).items.single().preview
+        assertEquals(label, preview?.label)
+        assertArrayEquals(thumbnail(), preview?.png)
+    }
+
+    @Test
+    fun importRejectsUnboundedInvalidAndDamagedPreviews() = runBlocking {
+        val png = thumbnail()
+        val directory = DirectoryBackup(previews = { _, _ -> AppPreview("Notes", png) })
+            .write(root, plan, { _, file, _ -> Files.write(file, bytes) }, { item }, {}).directory
+        val manifest = directory.resolve("manifest.json")
+        val original = Files.readString(manifest)
+        val icon = directory.resolve("icon-0.png")
+        for (changed in listOf(
+            original.replace("icon-0.png", "../outside.png"),
+            original.replace("Notes", "n".repeat(161)),
+            original.replace("Notes", "one\\ntwo"),
+            original.replace("\"size\":${png.size}", "\"size\":16385"),
+        )) {
+            assertNotEquals(original, changed)
+            Files.writeString(manifest, changed)
+            assertTrue(runCatching { importDirectory(directory) }.isFailure)
+        }
+        Files.writeString(manifest, original)
+        Files.write(icon, ByteArray(png.size))
+        assertTrue(runCatching { importDirectory(directory) }.isFailure)
+        Files.delete(icon)
+        assertTrue(runCatching { importDirectory(directory) }.isFailure)
+        if (java.io.File.separatorChar == '/') {
+            Files.createSymbolicLink(icon, Files.write(root.resolve("outside.png"), png))
+            assertTrue(runCatching { importDirectory(directory) }.isFailure)
+        }
+        assertThrows(IllegalArgumentException::class.java) { AppPreview(null, thumbnail(49)) }
+        assertThrows(IllegalArgumentException::class.java) { AppPreview(null, ByteArray(16385)) }
+        Unit
+    }
+
+    @Test
+    fun optionalLabelsAndLegacyManifestsKeepTheOriginalApkIdentity() = runBlocking {
+        for (label in listOf(null, "A different name")) {
+            val result = DirectoryBackup(previews = { _, _ -> label?.let { AppPreview(it, null) } })
+                .write(root, plan, { _, file, _ -> Files.write(file, bytes) }, { item }, {})
+            val app = importDirectory(result.directory).items.single()
+            assertEquals(item.choice.id, app.id)
+            assertEquals(label, app.preview?.label)
+            assertNull(app.preview?.png)
+            assertFalse(Files.exists(result.directory.resolve("icon-0.png")))
+            assertEquals(item.parts, app.parts.map { it.part })
+        }
     }
 }

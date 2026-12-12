@@ -164,12 +164,29 @@ class AndroidBridge(private val installation: Installation, private val runner: 
                 }
             }
         }
+        val profileKey = user?.let {
+            try {
+                val reply = shell("settings", "--user", it.toString(), "get", "secure", "android_id")
+                if (reply.exit == 0) profileKey(reply.out.trim(), it) else null
+            } catch (_: AdbFailure) {
+                null
+            }
+        }
+        if (profileKey == null) warnings += "Stable device identity unavailable. App previews are session-only."
         step("Revalidating connection and user", 5)
         validate(target)
         if (currentUser() != user) throw SessionLost()
         step("Inspection complete", total)
-        return Inspection(target, fields.toMap(), root, count, warnings.distinct())
+        return Inspection(target, fields.toMap(), root, count, warnings.distinct(), profileKey)
     }
+}
+
+// The shell's Android ID survives transport changes. Never fall back to an ADB address or model.
+private fun profileKey(androidId: String, user: Int): String? {
+    val id = androidId.lowercase()
+    if (!id.matches(Regex("[0-9a-f]{8,16}")) || id.toSet().size == 1 || id == "9774d56d682e549c") return null
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    return java.util.HexFormat.of().formatHex(digest.digest("android-id:$id:$user".encodeToByteArray()))
 }
 
 internal fun classifyRoot(reply: Reply): RootState = when {

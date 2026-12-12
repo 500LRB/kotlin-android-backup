@@ -134,6 +134,7 @@ internal class BackupSelection {
     var selected by mutableStateOf(emptySet<Choice>())
     private val details = mutableStateMapOf<Choice, ItemInfo>()
     private val badges = mutableStateMapOf<Choice, AppBadge?>()
+    private val requested = mutableSetOf<Choice>()
     private val errors = mutableStateMapOf<Choice, String>()
 
     internal fun badge(item: Choice) = badges[item]
@@ -149,7 +150,8 @@ internal class BackupSelection {
 
     suspend fun describe(flow: BackupWorkflow, item: Choice) =
         metadata.withLock {
-            if (item in errors || (item in details && (!item.isApp || item in badges)))
+            val fetch = item.isApp && item in selected && item !in requested && badges[item] == null
+            if (item in errors || (item in details && (!item.isApp || item in badges) && !fetch))
                 return@withLock
             val info =
                 try {
@@ -161,7 +163,11 @@ internal class BackupSelection {
                     return@withLock
                 }
             details[item] = info
-            if (item.isApp) badges[item] = flow.previews.load(item, info.version, info.files)
+            if (item.isApp) {
+                val selectedForPreview = fetch && item in selected
+                badges[item] = flow.previews.load(item, info.version, info.files, selected = selectedForPreview)
+                if (selectedForPreview) requested.add(item)
+            }
         }
 
     fun estimate(items: Collection<Choice>): String {
@@ -203,6 +209,19 @@ internal class BackupSelection {
                     selected =
                         selected.filterTo(mutableSetOf()) { it.category != key || it in refreshed }
                 }
+            }
+        }
+        // Refresh source metadata for cached apps even if their rows are off screen, so
+        // searching by a saved label works without scrolling the entire inventory.
+        for (category in listOf(USER_APPS, SYSTEM_APPS)) {
+            val inventory = inventories[category] ?: continue
+            LaunchedEffect(flow, inventory, busy, refresh) {
+                if (!busy) for (item in flow.previews.candidates(inventory.rows)) describe(flow, item)
+            }
+        }
+        LaunchedEffect(flow, busy, refresh) {
+            if (!busy) snapshotFlow { selected }.collect { choices ->
+                for (item in choices) if (item.isApp && item in selected) describe(flow, item)
             }
         }
         val filter = query.trim()
@@ -271,6 +290,7 @@ internal class BackupSelection {
                         inventories.clear()
                         details.clear()
                         badges.clear()
+                        requested.clear()
                         errors.clear()
                         refresh++
                     },

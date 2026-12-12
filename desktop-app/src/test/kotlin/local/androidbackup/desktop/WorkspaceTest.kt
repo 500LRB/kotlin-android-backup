@@ -19,24 +19,25 @@ class WorkspaceTest {
         val started = CompletableDeferred<DeviceSession>()
         val stopped = CompletableDeferred<Unit>()
         var suspendInspection = true
+        var profileKey: String? = null
         override suspend fun devices() = inventory
         override suspend fun inspect(target: DeviceSession, checkExistingRoot: Boolean, experimentalLegacy: Boolean, progress: (ProbeProgress) -> Unit): Inspection {
             progress(ProbeProgress("Testing", 0, 1))
             started.complete(target)
             if (suspendInspection) try { awaitCancellation() } finally { stopped.complete(Unit) }
-            return Inspection(target, mapOf("Current user" to "0", "API level" to "23"), RootState.UNKNOWN, null, emptyList())
+            return Inspection(target, mapOf("Current user" to "0", "API level" to "23"), RootState.UNKNOWN, null, emptyList(), profileKey)
         }
         override suspend fun connect(endpoint: String) = error("unexpected connection")
         override suspend fun pair(endpoint: String, code: String) = error("unexpected pairing")
         override suspend fun discoverWireless() = emptyList<String>()
     }
 
-    private fun scenario(test: suspend (Workspace, Bridge) -> Unit) = runBlocking {
+    private fun scenario(profiles: DeviceProfiles? = null, test: suspend (Workspace, Bridge) -> Unit) = runBlocking {
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         val bridge = Bridge(Inventory(listOf(first, second)))
         try {
             val model = Workspace(scope, Preferences(), null, { Installation(Path.of("adb"), "1.0.41", null) },
-                { bridge }, {}, 60_000)
+                { bridge }, {}, 60_000, profiles)
             withTimeout(5000) {
                 model.state.first { it.inventory != null }
                 test(model, bridge)
@@ -113,6 +114,31 @@ class WorkspaceTest {
                 assertEquals(Stage.TOOLS, model.state.value.stage)
             }
         } finally { scope.cancel() }
+    }
+
+    @Test fun profilesSurviveDisconnectAndRestartWithoutRestoringAuthorization() {
+        val directory = files.root.toPath().resolve("profiles")
+        val key = "e".repeat(64)
+        scenario(DeviceProfiles(directory)) { model, bridge ->
+            bridge.suspendInspection = false
+            bridge.profileKey = key
+            model.dispatch(Action.Choose(first))
+            model.dispatch(Action.Next)
+            model.state.first { it.info != null }
+            bridge.inventory = Inventory(emptyList())
+            model.dispatch(Action.Refresh)
+            val offline = model.state.first { it.selected == null }
+            assertNull(offline.info)
+            assertEquals(key, offline.savedDevices.single().key)
+        }
+        scenario(DeviceProfiles(directory)) { model, _ ->
+            val saved = model.state.first { it.savedDevices.isNotEmpty() }
+            assertNull(saved.selected)
+            assertNull(saved.info)
+            model.dispatch(Action.ForgetDevice(key))
+            model.state.first { it.savedDevices.isEmpty() }
+            assertTrue(DeviceProfiles(directory).list().isEmpty())
+        }
     }
 
     @Test fun preferencesRoundTripAcrossInstancesAndReplacePreviousValues() {

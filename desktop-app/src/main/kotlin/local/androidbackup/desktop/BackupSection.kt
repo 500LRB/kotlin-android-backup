@@ -28,8 +28,9 @@ internal class BackupWorkflow(
     private val info: Inspection,
     private val allowLargeBackups: Boolean = false,
     private val fastBackup: Boolean = false,
+    profiles: DeviceProfiles? = null,
 ) {
-    val previews = ApkPreviews(source)
+    val previews = ApkPreviews(source, profiles, info.profileKey)
 
     suspend fun review(items: Set<Choice>) =
         withContext(Dispatchers.IO) {
@@ -50,7 +51,7 @@ internal class BackupWorkflow(
         event: (ExecutionEvent) -> Unit,
     ): BackupResult {
         source.validate()
-        return DirectoryBackup { choice -> source.describe(choice).also { source.validate() } }
+        return DirectoryBackup(previews = previews::fromCapture) { choice -> source.describe(choice).also { source.validate() } }
             .write(destination, plan, source::copy, source::inspect, status, event)
     }
 }
@@ -202,14 +203,7 @@ internal fun BackupContent(
                             var badge by remember(item) { mutableStateOf<AppBadge?>(null) }
                             if (item.choice.isApp)
                                 LaunchedEffect(item) {
-                                    badge =
-                                        flow.previews.load(
-                                            item.choice,
-                                            item.version,
-                                            item.parts.map {
-                                                FileInfo(it.path, it.size, it.modifiedSeconds)
-                                            },
-                                        )
+                                    badge = flow.previews.reviewed(item)
                                     badge?.let { reviewBadges[item.choice.id] = it }
                                 }
                             ReviewItem(item, badge)
