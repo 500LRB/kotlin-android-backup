@@ -117,7 +117,7 @@ class DirectoryBackupTest {
                 { empty },
             ) {}
         assertTrue(Files.readString(result.directory.resolve("manifest.json")).contains(folder.id))
-        assertTrue(result.warnings.isEmpty())
+        assertEquals(listOfNotNull(result.durabilityWarning), result.warnings)
     }
 
     @Test
@@ -234,7 +234,7 @@ class DirectoryBackupTest {
         assertTrue(runCatching { save(bytes) }.exceptionOrNull()?.message.orEmpty().contains("Source changed"))
         fileInfo = fileInfo.copy(modifiedSeconds = 123)
         val result = save(bytes)
-        assertEquals(2, result.warnings.size)
+        assertEquals(2, result.warnings.count { it != result.durabilityWarning })
         val manifest = Files.readString(result.directory.resolve("manifest.json"))
         assertTrue(manifest.contains("metadata-for-eligible-shared-files"))
         assertTrue(manifest.contains("Completed with warnings"))
@@ -243,5 +243,92 @@ class DirectoryBackupTest {
         assertTrue(runCatching { save(bytes, selected = fast.copy(fastBackup = false), unchecked = changed) }.isFailure)
         val missingTime = capture.copy(parts = listOf(part.copy(modifiedSeconds = null)))
         assertTrue(runCatching { save(bytes, selected = fast.copy(items = listOf(missingTime)), unchecked = changed) }.isFailure)
+    }
+
+    private inner class RecordingSync : StorageSync {
+        override var supportsDirectories = true
+        val calls = mutableListOf<String>()
+        var failAt: String? = null
+
+        fun record(step: String) {
+            calls += step
+            if (step == failAt) throw java.io.IOException(step)
+        }
+
+        override fun file(path: Path) {
+            val name = path.fileName.toString()
+            record(when {
+                name.startsWith("journal-") -> "journal " + Files.readString(path)
+                    .let { Json.parseToJsonElement(it).jsonObject.getValue("status").jsonPrimitive.content }
+                    .substringBefore(' ')
+                name.startsWith("transfer-") -> "new"
+                name == "manifest.json" -> "manifest"
+                path.parent.fileName.toString().startsWith(".publishing-") -> "copy"
+                else -> "reused"
+            })
+        }
+
+        override fun directory(path: Path) {
+            record(when {
+                path == root.toRealPath() -> "root ${committed()}"
+                path.fileName.toString().startsWith(".publishing-") -> "output"
+                else -> "cache ${committed()}"
+            })
+        }
+    }
+
+    private suspend fun save(sync: RecordingSync) =
+        DirectoryBackup(null, { Long.MAX_VALUE }, { _, _ -> throw UnsupportedOperationException() }, sync)
+            .write(root, plan, { _, file, _ -> Files.write(file, bytes) }, { item }, {}) {
+                if (it.phase == "Snapshot committed") sync.record("success")
+            }
+
+    @Test
+    fun forcesFilesAndBothParentsBeforeReportingCommit() = runBlocking {
+        val sync = RecordingSync()
+        save(sync)
+        assertEquals(listOf(
+            "root 0", "journal In", "cache 0", "new", "copy", "new", "copy", "manifest",
+            "output", "cache 0", "root 1", "cache 1", "journal Committed", "cache 1", "success",
+        ), sync.calls)
+    }
+
+    @Test
+    fun failedBarriersPreventCommitAndRetryForcesReusedFiles() = runBlocking {
+        val sync = RecordingSync()
+        for (point in listOf("journal In", "new", "copy", "manifest", "output", "reused")) {
+            sync.failAt = point
+            assertEquals(point, runCatching { save(sync) }.exceptionOrNull()?.message)
+            assertEquals(0, committed())
+            assertFalse("success" in sync.calls)
+        }
+        sync.calls.clear()
+        sync.failAt = null
+        save(sync)
+        assertEquals(2, sync.calls.count { it == "reused" })
+        assertFalse("new" in sync.calls)
+    }
+
+    @Test
+    fun failureAfterRenameKeepsPublishedBytesAndRecoveryFilesWithoutSuccess() = runBlocking {
+        for ((index, point) in listOf("root 1", "cache 2", "journal Committed").withIndex()) {
+            val sync = RecordingSync().apply { failAt = point }
+            val failure = runCatching { save(sync) }.exceptionOrNull()
+            assertTrue(failure?.message.orEmpty().contains("was published"))
+            assertFalse("success" in sync.calls)
+            assertEquals(index + 1, committed())
+            val cache = tmp.root.listFiles()!!.single { it.name.startsWith(".incomplete") }
+            assertTrue(cache.resolve("journal.json").readText().contains("unconfirmed"))
+            assertArrayEquals(bytes, cache.resolve("item-0-0.apk").readBytes())
+        }
+        for (snapshot in tmp.root.listFiles()!!.filter { it.name.startsWith("backup-") })
+            assertEquals(2, importDirectory(snapshot.toPath()).items.single().parts.size)
+    }
+
+    @Test
+    fun unavailableDirectorySyncIsReported() = runBlocking {
+        val saved = save(RecordingSync().apply { supportsDirectories = false })
+        assertTrue(saved.durabilityWarning in saved.warnings)
+        assertTrue(Files.readString(saved.directory.resolve("manifest.json")).contains("Power-loss"))
     }
 }

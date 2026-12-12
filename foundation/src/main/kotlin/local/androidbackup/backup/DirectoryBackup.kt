@@ -104,7 +104,7 @@ private fun BackupPlan.content() = buildJsonObject {
 private fun objectName(i: Int, j: Int, c: Capture) =
     "item-$i-$j" + if (c.choice.category.endsWith("apps")) ".apk" else ".bin"
 
-data class BackupResult(val directory: Path, val warnings: List<String>)
+data class BackupResult(val directory: Path, val warnings: List<String>, val durabilityWarning: String? = null)
 
 internal fun signingCertificates(file: Path): List<String> =
     try {
@@ -137,6 +137,7 @@ class DirectoryBackup internal constructor(
     private val describeForFastRecheck: (suspend (Choice) -> ItemInfo)?,
     private val usableSpace: (Path) -> Long,
     private val link: (Path, Path) -> Unit,
+    private val sync: StorageSync = HostSync,
 ) {
     constructor(describeForFastRecheck: (suspend (Choice) -> ItemInfo)? = null) : this(
         describeForFastRecheck, { Files.getFileStore(it).usableSpace }, { file, saved -> Files.createLink(file, saved) },
@@ -237,6 +238,9 @@ class DirectoryBackup internal constructor(
             val total =
                 plan.items.flatMap { it.parts }.fold(0L) { sum, p -> Math.addExact(sum, p.size) }
             val warnings = mutableListOf<String>()
+            val durabilityWarning = if (sync.supportsDirectories) null
+                else "Directory synchronization is unavailable. Power-loss durability cannot be confirmed."
+            durabilityWarning?.let(warnings::add)
             for (item in plan.items) if (item.skippedUnsafePaths > 0)
                 warnings += "Skipped ${item.skippedUnsafePaths} unsupported path(s) in ${item.choice.id}."
             val signatures = mutableMapOf<String, JsonElement>()
@@ -273,16 +277,19 @@ class DirectoryBackup internal constructor(
                                         }
                                         .toString(),
                                 )
+                                sync.file(file)
                                 Files.move(
                                     file,
                                     journal,
                                     StandardCopyOption.ATOMIC_MOVE,
                                     StandardCopyOption.REPLACE_EXISTING,
                                 )
+                                sync.directory(cache)
                             } finally {
                                 Files.deleteIfExists(file)
                             }
                         }
+                        sync.directory(root)
                         checkpoint("In progress")
                         val output = Files.createTempDirectory(cache, ".publishing-")
                         val created = mutableListOf<Path>()
@@ -313,6 +320,7 @@ class DirectoryBackup internal constructor(
                                 )
                             )
                         }
+                        var published = false
                         var currentItem: String? = null
                         var currentPart: String? = null
                         try {
@@ -399,6 +407,7 @@ class DirectoryBackup internal constructor(
                                             require(verified(tmp, p)) {
                                                 "Size or SHA-256 mismatch for ${p.path}"
                                             }
+                                            sync.file(tmp)
                                             // The verified file itself is the per-payload recovery checkpoint.
                                             Files.move(
                                                 tmp,
@@ -410,14 +419,17 @@ class DirectoryBackup internal constructor(
                                             Files.deleteIfExists(tmp)
                                         }
                                     }
-                                    if (reused)
+                                    if (reused) {
+                                        sync.file(saved)
                                         milestone(
                                             ExecutionStatus.REUSED,
                                             "Reusing verified staged file",
                                         )
+                                    }
                                     val file = output.resolve(name)
                                     created.add(file)
-                                    if (!useLinks || !tryLink(file, saved)) {
+                                    val linked = useLinks && tryLink(file, saved)
+                                    if (!linked) {
                                         require(usableSpace(root) >= p.size) {
                                             "Insufficient destination space for a snapshot copy."
                                         }
@@ -428,6 +440,8 @@ class DirectoryBackup internal constructor(
                                     require(verified(file, p)) {
                                         "Final verification failed for ${p.path}"
                                     }
+                                    // A hard link shares the already forced staging inode.
+                                    if (!linked) sync.file(file)
                                     if (c.choice.category.endsWith("apps")) {
                                         val fingerprints = signingCertificates(file)
                                         signatures[name] =
@@ -507,9 +521,16 @@ class DirectoryBackup internal constructor(
                                 manifestBytes(manifest),
                                 StandardOpenOption.CREATE_NEW,
                             )
+                            sync.file(file)
+                            sync.directory(output)
+                            // Batch staging entries instead of forcing the directory per component.
+                            sync.directory(cache)
                             currentCoroutineContext().ensureActive()
                             Files.move(output, snapshot, StandardCopyOption.ATOMIC_MOVE)
-                            runCatching { checkpoint("Committed $id") }
+                            published = true
+                            sync.directory(root)
+                            sync.directory(cache)
+                            checkpoint("Committed $id")
                             plan.items.forEach { item ->
                                 event(
                                     ExecutionEvent(
@@ -537,9 +558,15 @@ class DirectoryBackup internal constructor(
                                     )
                                 )
                             }
-                            runCatching { checkpoint(status) }
+                            val state = if (published) "Published $id, completion unconfirmed" else status
+                            runCatching { checkpoint(state) }
                                 .exceptionOrNull()
                                 ?.let(failure::addSuppressed)
+                            if (published)
+                                throw java.io.IOException(
+                                    "Snapshot $snapshot was published but completion could not be confirmed. " +
+                                        "Verify it before use. ${failure.message}", failure
+                                )
                             throw failure
                         } finally {
                             if (Files.exists(output)) {
@@ -552,6 +579,6 @@ class DirectoryBackup internal constructor(
                         for (name in payloadNames) runCatching { Files.deleteIfExists(cache.resolve(name)) }
                     }
                 }
-            BackupResult(snapshot, warnings)
+            BackupResult(snapshot, warnings, durabilityWarning)
         }
 }

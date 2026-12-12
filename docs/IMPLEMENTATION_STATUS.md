@@ -1,5 +1,11 @@
 # Implementation status
 
+## 2026-12-12 · Directory backup durability (#24)
+
+Directory publication now forces verified payloads, manifests and recovery journals and synchronizes directory changes on Linux. The writer reports a warning on Windows and preserves the snapshot and recovery files if completion fails after publication. [Guarantees and limitations](BACKUP_FORMAT.md#host-power-loss)
+
+All 50 foundation tests passed on Linux. Injected failures cover fresh and reused payloads, copy fallback, journal, manifest and directory barriers. Physical power loss, Windows and remote or removable storage were not exercised.
+
 ## 2026-12-06 · Directory backup and restore maintenance
 
 The desktop settings offer larger bounded listings and manifests, and a fast final metadata recheck for eligible shared files. Backup keeps an atomic staging checkpoint per verified payload, probes hard-link support and budgets fallback copies. Restore reports the local staging requirement, accepts an alternate staging directory, and attempts to preserve and verify personal-file modification times. APK compatibility reuses staged APK results and signer checks tied to freshly read device hashes.

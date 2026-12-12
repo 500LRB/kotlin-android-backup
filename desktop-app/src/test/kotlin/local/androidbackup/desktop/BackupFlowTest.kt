@@ -121,7 +121,9 @@ class BackupFlowTest {
         }
         ui.onNodeWithText("Confirm and back up").performClick()
         ui.waitUntil(10000) {
-            ui.onAllNodesWithText("Completed and verified").fetchSemanticsNodes().isNotEmpty()
+            ui.onAllNodesWithText(
+                if (java.io.File.separatorChar == '\\') "Completed with warnings" else "Completed and verified"
+            ).fetchSemanticsNodes().isNotEmpty()
         }
         val snapshot = tmp.root.listFiles()!!.single { it.name.startsWith("backup-") }
         Assert.assertArrayEquals(bytes, snapshot.resolve("item-0-0.bin").readBytes())
