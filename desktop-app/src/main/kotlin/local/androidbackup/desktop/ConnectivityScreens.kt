@@ -78,6 +78,15 @@ internal fun Settings(s: ScreenState, send: (Action) -> Unit, browse: () -> Stri
             Detail("Uses size and modification time for the final recheck of eligible personal files. Same-size changes with the same timestamp can go undetected. APKs retain the full recheck.")
         }
         Panel {
+            Heading("Backup exclusions")
+            var patterns by remember(s.prefs.exclusions) { mutableStateOf(s.prefs.exclusions.joinToString("\n")) }
+            Detail("One case-sensitive file or folder name per line. * matches any characters and ? matches one. Saving resets the backup selection.")
+            OutlinedTextField(patterns, { patterns = it }, Modifier.fillMaxWidth(), maxLines = 4,
+                label = { Text("Excluded names, for example *.tmp") })
+            TextButton({ send(Action.Exclude(patterns.lines().map { it.trim() }.filter(String::isNotEmpty))) },
+                enabled = !transferBusy) { Text("Save exclusions") }
+        }
+        Panel {
             Heading("Saved device profiles")
             Detail("Last known information only. Shared previews are independent of profiles. Clearing removes saved previews, including older per-device copies. Backups and the active session are unchanged.")
             TextButton({ send(Action.ClearPreviews) }, enabled = !transferBusy) { Text("Clear shared previews") }

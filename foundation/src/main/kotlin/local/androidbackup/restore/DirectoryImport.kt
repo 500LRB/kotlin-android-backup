@@ -6,6 +6,9 @@ import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import local.androidbackup.device.legacyStorageRoots
+import local.androidbackup.backup.REMOVABLE
+import local.androidbackup.backup.removableVolume
+import local.androidbackup.backup.removableDestination
 import local.androidbackup.backup.AppPreview
 import local.androidbackup.backup.MAX_THUMBNAILS
 import local.androidbackup.backup.readPreview
@@ -111,14 +114,18 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
             require(item.string("privateData") == "not selected")
             fun relative(path: String): String {
                 val legacyRoot = legacyStorageRoots.firstOrNull { user == 0 && source.startsWith("$it/") }
-                val prefix = legacyRoot?.let { "$it/" } ?: "/storage/emulated/$user/"
+                val prefix = when {
+                    category == REMOVABLE -> "/storage/${removableVolume(source)}/"
+                    legacyRoot != null -> "$legacyRoot/"
+                    else -> "/storage/emulated/$user/"
+                }
                 require(
                     path.length <= 4096 && path.startsWith(prefix) && path.none(Char::isISOControl)
                 )
                 val rel = path.removePrefix(prefix)
                 val components = rel.split('/')
                 require(
-                    components.first() == category &&
+                    (if (category == REMOVABLE) components.first() in folders else components.first() == category) &&
                         components.none {
                             it.isEmpty() || it.startsWith('.') || it.equals("cache", true)
                         }
@@ -126,11 +133,12 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
                 require(path == source || path.startsWith("$source/")) {
                     "File outside selected folder."
                 }
+                if (category == REMOVABLE) return removableDestination(path)
                 return rel
             }
             if (app) require(source.matches(Regex("[A-Za-z][A-Za-z0-9_.]*")))
             else {
-                require(category in folders) { "Unsupported file category." }
+                require(category in folders || category == REMOVABLE) { "Unsupported file category." }
                 relative(source)
             }
             val dirs = item.strings("directories")
@@ -196,6 +204,7 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
                 )
             } else
                 parts.forEach {
+                    if (category == REMOVABLE) require(it.part.path.removePrefix("/storage/${removableVolume(source)}/").contains('/'))
                     val path = relative(it.part.path)
                     require(path.contains('/')) { "A storage category cannot be a file." }
                     add(RestoreItem(path, Kind.FILE, listOf(it), category = category))

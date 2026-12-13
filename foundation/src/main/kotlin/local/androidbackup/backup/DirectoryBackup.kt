@@ -215,6 +215,7 @@ class DirectoryBackup internal constructor(
                 plan.items.isNotEmpty() &&
                     plan.items.all { it.parts.isNotEmpty() || it.directories.isNotEmpty() }
             )
+            checkVolumeDestinations(plan.items)
             val root = destination.toRealPath()
             require(Files.isDirectory(root))
             val content = plan.content()

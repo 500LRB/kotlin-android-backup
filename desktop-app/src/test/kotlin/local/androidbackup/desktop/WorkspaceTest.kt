@@ -155,7 +155,7 @@ class WorkspaceTest {
         val file = PreferenceFile(path)
         assertEquals(Preferences(), file.load())
         val prefs = Preferences(Theme.Dark, "custom path/设备/adb", false, experimentalLegacy = true,
-            allowLargeBackups = true, fastBackup = true, endpoints = listOf("192.0.2.12:5555"))
+            allowLargeBackups = true, fastBackup = true, endpoints = listOf("192.0.2.12:5555"), exclusions = listOf("*.tmp", "Thumb?"))
         file.save(prefs)
         assertEquals(prefs, PreferenceFile(path).load())
         file.save(Preferences())

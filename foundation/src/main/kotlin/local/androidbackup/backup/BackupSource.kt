@@ -54,6 +54,7 @@ class BackupSource(
     private val allowLargeBackups: Boolean = false,
     private val api: Int? = null,
     legacyRoot: String? = null,
+    val exclusions: Exclusions = Exclusions(emptyList()),
 ) {
     init {
         require(user >= 0)
@@ -76,7 +77,18 @@ class BackupSource(
     internal val userArguments = if (ownerOnly) emptyList() else listOf("--user", user.toString())
     internal val root = legacyRoot?.takeIf { ownerOnly && it in legacyStorageRoots }
         ?: "/storage/emulated/$user"
-    val folders = listOf("DCIM", "Pictures", "Movies", "Music", "Download", "Documents")
+    val folders = publicFolders
+
+    private suspend fun volumes(): Set<String> {
+        val mounted = mountedVolumes(shell("dumpsys", "mount"), user)
+        require(mounted.isNotEmpty()) { "No mounted public volume confirmed for Android user $user." }
+        return mounted
+    }
+
+    private fun excluded(path: String) = exclusions.excludes(
+        if (path.startsWith("$root/")) path.removePrefix("$root/")
+        else path.removePrefix("/storage/").substringAfter('/')
+    )
 
     suspend fun validate() {
         if (
@@ -91,9 +103,26 @@ class BackupSource(
 
     suspend fun inventory(category: String): List<Choice> {
         validate()
+        if (category == REMOVABLE) {
+            val choices = mutableListOf<Choice>()
+            for (uuid in volumes()) {
+                val volume = "/storage/$uuid"
+                require(canonical(quote(volume)) == volume) { "Unsafe removable storage mount." }
+                for (folder in folders) {
+                    val dir = "$volume/$folder"
+                    if (excluded(dir)) continue
+                    val exists = shell("if [ -d ${quote(dir)} ]; then echo dir; else echo missing; fi")
+                    require(exists in setOf("dir", "missing")) { "Unknown removable directory state." }
+                    if (exists == "dir") choices += sharedEntries(dir, category).choices
+                    require(choices.size <= 200_000) { "Removable storage listing exceeds 200,000 entries." }
+                }
+            }
+            validate()
+            return choices
+        }
         if (category in folders) {
             val dir = "$root/$category"
-            return sharedEntries(dir, category).choices
+            return if (excluded(dir)) emptyList() else sharedEntries(dir, category).choices
         }
         val flag =
             when (category) {
@@ -139,6 +168,7 @@ class BackupSource(
                     skipped++
                     continue
                 }
+                if (excluded(path)) continue
                 entries += Choice(path, category, kind == "d")
                 require(entries.size <= 200_000) { "File listing exceeds 200,000 entries. Select a smaller folder." }
             }
@@ -155,14 +185,19 @@ class BackupSource(
         var abi: String? = null
         var directories = emptyList<String>()
         var skipped = 0
-        if (item.category in folders) {
-            require(
+        if (item.category in folders || item.category == REMOVABLE) {
+            if (item.category == REMOVABLE) {
+                val volume = removableVolume(item.id)
+                require(volume in volumes()) { "Selected volume is no longer mounted for this user." }
+                require(item.directory || item.id.removePrefix("/storage/$volume/").contains('/'))
+            } else require(
                 item.id == "$root/${item.category}" || item.id.startsWith("$root/${item.category}/")
             )
             require(
                 item.id.split('/').none { it.startsWith('.') || it.equals("cache", true) } &&
                     safePath(item.id)
             )
+            require(!excluded(item.id)) { "Selected item is excluded by the current patterns." }
             if (item.directory) {
                 val entries = sharedEntries(item.id, item.category)
                 skipped = entries.skippedUnsafePaths
@@ -171,6 +206,7 @@ class BackupSource(
                 paths = entries.choices.filterNot { it.directory }.map { it.id }
             } else paths = listOf(item.id)
         } else {
+            require(item.category in setOf("User apps", "System apps"))
             checkPackage(item.id)
             val output = shell("pm", "path", *userArguments.toTypedArray(), item.id)
             paths =
@@ -385,6 +421,9 @@ class BackupSource(
     ) {
         require(safePath(path) && size >= 0)
         if (!validated) validate()
+        if (path.startsWith("/storage/") && !path.startsWith("$root/")) {
+            require(removableVolume(path) in volumes()) { "Volume is no longer mounted for this profile." }
+        }
         if (experimentalLegacyProfile) {
             require(canonical(quote(path)) == path) { "Unsafe legacy transfer path." }
             require(shell("[ -f ${quote(path)} ] && echo regular") == "regular")

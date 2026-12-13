@@ -19,6 +19,10 @@ Generated payload filenames use item and component indices to avoid host filenam
 
 Backup creation allows manifests up to 8 MiB by default or 32 MiB with **Allow large backups**. The setting also increases the stdout limit for each file and directory listing from 2 MiB to 16 MiB. Each folder listing is limited to 200,000 eligible entries. An overflow fails the listing. Current releases import manifests up to 32 MiB regardless of the setting. Older releases with an 8 MiB limit require an update for larger manifests.
 
+## Removable storage
+
+The v1 category `Removable storage` retains original paths under `/storage/<volume UUID>/<public folder>`. Import checks the UUID, public folder and selected subtree. Restore maps each to `<public folder>/Volume-<UUID>/…` on the target profile’s primary storage and applies normal conflict checks. No card write is attempted. Releases without this category cannot import snapshots that include removable files.
+
 ## Portable app previews
 
 The optional `items[i].preview.label` is a nonblank string of at most 160 UTF-16 code units without control characters, directional overrides or isolates. The optional `thumbnail` object contains `file` (exactly `icon-i.png` using the zero-based manifest item index) and `size` in bytes. Older `sha256` thumbnail fields are ignored. Images are non-interlaced 8-bit RGBA PNGs with only IHDR, IDAT and IEND chunks, at most 48 × 48 pixels and 16 KiB each. The total image budget is 16 MiB. The writer may omit optional data to respect these and the manifest limits.

@@ -195,6 +195,10 @@ internal fun BackupContent(
                     Detail(
                         "Unencrypted directory • APKs include package-manager splits. Shared folders exclude hidden entries, cache folders and links. Private app data is excluded."
                     )
+                    if (flow.source.exclusions.patterns.isNotEmpty())
+                        Notice("Excluded names • " + flow.source.exclusions.patterns.joinToString(", "))
+                    if (plan.items.any { it.choice.category == REMOVABLE })
+                        Notice("Removable files restore into Volume-ID subfolders in the target profile’s public folders.")
                     if (plan.fastBackup)
                         Notice("Fast backup uses size and modification time for the final source recheck of eligible personal files. Transfers still require SHA-256 matching.")
                     val skippedPaths = remember(plan) { plan.items.sumOf { it.skippedUnsafePaths } }

@@ -14,6 +14,8 @@ For 320 transfers with a fixed clock, the runner fixture counted 350 host ADB ca
 
 **#32** Managed ADB installation, saved connection addresses and consent-based USB-assisted TCP/IP are implemented. The two official archives passed checksum and extraction checks. See [compatibility evidence](COMPATIBILITY.md) for hardware gaps.
 
+**#33** Backup exclusions apply to selection, recursive enumeration and rechecks. Removable storage requires a confirmed profile mount. Fixture tests cover exclusions, unmounted and wrong-user volumes and portable destination mapping.
+
 ## 2026-12-12 · Portable app previews and device profiles (#25 and #26)
 
 **#25** adds optional version 1 application labels and checked PNG thumbnails. Restore prefers the saved preview. Tests move the snapshot, remove the profile, verify that the APK parser is bypassed, exercise legacy fallback and reject unsafe, damaged and oversized metadata. Preview failures during extraction leave the APK backup available. Referenced thumbnails must pass integrity checks. [Snapshot format](BACKUP_FORMAT.md#portable-app-previews)

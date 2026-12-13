@@ -23,6 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import local.androidbackup.backup.Choice
+import local.androidbackup.backup.REMOVABLE
 import local.androidbackup.backup.ItemInfo
 import local.androidbackup.core.Access
 import local.androidbackup.core.Availability
@@ -81,8 +82,8 @@ private val categories =
             limitation = "Only the listed public folders are supported.",
         ),
         BackupCategory(
-            "SD card files",
-            limitation = "Removable storage browsing is not implemented.",
+            "SD card files", REMOVABLE,
+            limitation = "Public folders on mounted, profile-confirmed volumes",
         ),
         BackupCategory(
             "Contacts",

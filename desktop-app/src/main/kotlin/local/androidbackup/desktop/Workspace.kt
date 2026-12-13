@@ -62,6 +62,7 @@ sealed interface Action {
     data class Start(val returnTo: Page? = null) : Action
     data class ExperimentalLegacy(val enabled: Boolean) : Action
     data class AllowLargeBackups(val enabled: Boolean) : Action
+    data class Exclude(val patterns: List<String>) : Action
     data class FastBackup(val enabled: Boolean) : Action
     data object Refresh : Action
     data object Back : Action
@@ -188,6 +189,15 @@ class Workspace(
                     notice = if (s.selected != null) "Inspect the device again to apply compatibility settings." else s.notice)
             }
             is Action.AllowLargeBackups -> if (!transferBusy) preferences(s.prefs.copy(allowLargeBackups = action.enabled))
+            is Action.Exclude -> if (!transferBusy) {
+                try {
+                    val rules = local.androidbackup.backup.Exclusions(action.patterns)
+                    preferences(s.prefs.copy(exclusions = rules.patterns))
+                    mutable.value = s.copy(notice = "Exclusions saved. Review a new selection.")
+                } catch (error: IllegalArgumentException) {
+                    mutable.value = s.copy(notice = error.message)
+                }
+            }
             is Action.FastBackup -> if (!transferBusy) preferences(s.prefs.copy(fastBackup = action.enabled))
             Action.Next -> when (s.stage) {
                 Stage.TOOLS -> if (s.installation != null) go(Stage.DEVICE)

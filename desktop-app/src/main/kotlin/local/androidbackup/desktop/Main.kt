@@ -82,9 +82,10 @@ fun main() {
                     if (backupStarted) {
                         val large = screen.prefs.allowLargeBackups
                         val fast = screen.prefs.fastBackup
-                        key(large, fast) {
+                        key(large, fast, screen.prefs.exclusions) {
                             val flow = remember {
-                                val source = local.androidbackup.backup.BackupSource(inspected.target, user, installation, runner, legacy, large, inspected.fields["API level"]?.toIntOrNull(), inspected.fields["Legacy storage"])
+                                val source = local.androidbackup.backup.BackupSource(inspected.target, user, installation, runner, legacy, large, inspected.fields["API level"]?.toIntOrNull(), inspected.fields["Legacy storage"],
+                                    local.androidbackup.backup.Exclusions(screen.prefs.exclusions))
                                 BackupWorkflow(source, inspected, large, fast, profiles)
                             }
                             BackupContent(flow, {
