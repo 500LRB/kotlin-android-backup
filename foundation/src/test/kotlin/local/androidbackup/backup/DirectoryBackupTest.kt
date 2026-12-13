@@ -85,6 +85,13 @@ class DirectoryBackupTest {
         assertEquals(ExecutionStatus.CANCELLED, events.last().status)
         assertEquals(item.parts.last().path, events.last().component)
         assertFalse(events.any { it.component == null && it.status == ExecutionStatus.VERIFIED })
+        val recovery = interruptedBackups(root).entries.single()
+        assertEquals("Cancelled", recovery.status)
+        assertEquals(setOf(item.choice), recoveryChoices(root, recovery))
+        assertTrue(recovery.matches(plan))
+        assertFalse(recovery.matches(plan.copy(serial = "other")))
+        assertFalse(recovery.matches(plan.copy(user = 1)))
+        assertFalse(recovery.matches(plan.copy(items = listOf(item.copy(version = "other")))))
         val copied = mutableListOf<String>()
         events.clear()
         write(
@@ -94,6 +101,8 @@ class DirectoryBackupTest {
             },
             event = events::add,
         )
+        assertTrue(interruptedBackups(root).entries.isEmpty())
+        assertTrue(runCatching { recoveryChoices(root, recovery) }.isFailure)
         assertEquals(listOf(item.parts.last().path), copied)
         assertTrue(
             events.any {
@@ -103,6 +112,33 @@ class DirectoryBackupTest {
         assertTrue(events.any { it.warning?.contains("Signing certificate") == true })
         assertEquals(ExecutionStatus.VERIFIED, events.last().status)
         assertNull(events.last().component)
+    }
+
+    @Test
+    fun recoveryBrowserBoundsJournalsAndSupportsOldSelections() = runBlocking {
+        val key = plan.stagingKey()
+        val folder = Files.createDirectory(root.resolve(".incomplete-$key"))
+        val manifest = folder.resolve("journal.json")
+        val journal = buildJsonObject {
+            put("operation", java.util.UUID.randomUUID().toString())
+            put("planSha256", key)
+            put("status", "Failed")
+            put("payloadCount", 2)
+            put("completedThisRun", 0)
+        }
+        Files.writeString(manifest, journal.toString())
+        val old = interruptedBackups(root).entries.single()
+        assertTrue(old.matches(plan))
+        assertFalse(old.hasSelection)
+        Files.write(manifest, ByteArray(256 * 1024 + 1))
+        assertEquals(1, interruptedBackups(root).unreadable)
+        Files.writeString(manifest, "[".repeat(10000))
+        assertEquals(1, interruptedBackups(root).unreadable)
+        if (java.io.File.separatorChar == '/') {
+            Files.delete(manifest)
+            Files.createSymbolicLink(manifest, Files.writeString(root.resolve("outside"), journal.toString()))
+            assertEquals(1, interruptedBackups(root).unreadable)
+        }
     }
 
     @Test

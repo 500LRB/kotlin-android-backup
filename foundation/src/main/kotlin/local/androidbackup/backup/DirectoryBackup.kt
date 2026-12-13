@@ -101,6 +101,17 @@ private fun BackupPlan.content() = buildJsonObject {
     )
 }
 
+internal fun BackupPlan.stagingKey(content: JsonObject = content()): String =
+    MessageDigest.getInstance("SHA-256")
+        .apply {
+            update(serial.toByteArray())
+            update(0)
+            update(JsonObject(content - "device").toString().toByteArray())
+            update(0)
+            update(device["Build fingerprint"].orEmpty().toByteArray())
+        }
+        .hex()
+
 private fun objectName(i: Int, j: Int, c: Capture) =
     "item-$i-$j" + if (c.choice.category.endsWith("apps")) ".apk" else ".bin"
 
@@ -227,16 +238,8 @@ class DirectoryBackup internal constructor(
                 }
             }
             val minimumManifestBytes = manifestBytes(content).size.toLong()
-            val key =
-                MessageDigest.getInstance("SHA-256")
-                    .apply {
-                        update(plan.serial.toByteArray())
-                        update(0)
-                        update(JsonObject(content - "device").toString().toByteArray())
-                        update(0)
-                        update(plan.device["Build fingerprint"].orEmpty().toByteArray())
-                    }
-                    .hex()
+            val key = plan.stagingKey(content)
+            val selection = plan.recoverySelection()
             val cache = root.resolve(".incomplete-$key")
             try {
                 Files.createDirectory(cache)
@@ -286,6 +289,7 @@ class DirectoryBackup internal constructor(
                                             put("status", state)
                                             put("planSha256", key)
                                             put("payloadCount", count)
+                                            if (selection != null && !state.startsWith("Committed")) put("selection", selection)
                                             put("completedThisRun", completed)
                                         }
                                         .toString(),

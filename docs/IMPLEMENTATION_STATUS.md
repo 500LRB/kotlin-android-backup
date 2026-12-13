@@ -14,7 +14,7 @@ For 320 transfers with a fixed clock, the runner fixture counted 350 host ADB ca
 
 **#32** Managed ADB installation, saved connection addresses and consent-based USB-assisted TCP/IP are implemented. The two official archives passed checksum and extraction checks. See [compatibility evidence](COMPATIBILITY.md) for hardware gaps.
 
-**#33** Backup exclusions apply to selection, recursive enumeration and rechecks. Removable storage requires a confirmed profile mount. Fixture tests cover exclusions, unmounted and wrong-user volumes and portable destination mapping.
+**#33** Backup exclusions apply to selection, recursive enumeration and rechecks. Removable storage requires a confirmed profile mount. Fixture tests cover exclusions, unmounted and wrong-user volumes and portable destination mapping. The recovery browser checks a fresh plan before retry and the result screens can export sanitized JSON and plain text.
 
 ## 2026-12-12 · Portable app previews and device profiles (#25 and #26)
 

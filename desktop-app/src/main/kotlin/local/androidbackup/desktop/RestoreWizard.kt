@@ -81,7 +81,8 @@ internal class RestoreWizard {
                 Heading(
                     when {
                         busy -> "Restoring selected items"
-                        state.outcome == ExecutionStatus.VERIFIED && state.warningCount > 0 -> "Completed with warnings"
+                        state.outcome == ExecutionStatus.VERIFIED && skipped > 0 -> "Partially completed"
+                        state.outcome == ExecutionStatus.VERIFIED && (state.warningCount > 0 || (source?.discardedPreviews ?: 0) > 0) -> "Completed with warnings"
                         state.outcome == ExecutionStatus.VERIFIED -> "Restore complete"
                         verified > 0 -> "Partially completed"
                         state.outcome == ExecutionStatus.CANCELLED -> "Restore cancelled"
@@ -90,6 +91,7 @@ internal class RestoreWizard {
                 )
                 Detail("$verified verified  •  $skipped skipped")
                 if (state.warningCount > 0) Detail("${state.warningCount} warning(s) in diagnostic log")
+                if (!busy) ReportExport(execution, state.warningCount + (source?.discardedPreviews ?: 0), pick)
                 ExecutionQueueView(execution, Modifier.weight(1f), selection::badge)
             } else if (source == null) {
                 Heading("Choose a directory backup")

@@ -66,6 +66,7 @@ internal fun BackupContent(
     val scope = rememberCoroutineScope()
     val selection = remember(flow) { BackupSelection() }
     var destination by remember { mutableStateOf<Path?>(null) }
+    var recoveries by remember { mutableStateOf<RecoveryListing?>(null) }
     var review by remember { mutableStateOf<BackupPlan?>(null) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
@@ -151,6 +152,23 @@ internal fun BackupContent(
             }
         }
     }
+    recoveries?.let { listing ->
+        RecoveryBrowser(listing, { recoveries = null }) { entry ->
+            recoveries = null
+            runTask {
+                val dir = requireNotNull(destination)
+                val choices = if (entry.hasSelection) recoveryChoices(dir, entry) else selection.selected
+                require(choices.isNotEmpty()) { "Select the original items before checking this journal." }
+                val plan = flow.review(choices)
+                require(withContext(Dispatchers.Default) { entry.matches(plan) }) {
+                    "Device, profile, source or selection changed. Review a new backup."
+                }
+                selection.selected = choices
+                reviewBadges.clear()
+                review = plan
+            }
+        }
+    }
     layout(
         {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -175,6 +193,7 @@ internal fun BackupContent(
                     saved?.warnings?.firstOrNull { "optional app previews" in it }?.let { Notice(it) }
                     if (state.warningCount > 0)
                         Detail("${state.warningCount} warning(s) in diagnostic log")
+                    if (!executing) ReportExport(execution, saved?.warnings?.size ?: state.warningCount, pickDirectory)
                     ExecutionQueueView(execution, Modifier.weight(1f)) { id ->
                         reviewBadges[id]
                             ?: review
@@ -186,8 +205,16 @@ internal fun BackupContent(
                     selection.Content(flow, busy, Modifier.weight(1f)) { items ->
                         runTask { for (item in items) selection.describe(flow, item) }
                     }
-                    OutlinedButton({ pickDirectory()?.let { destination = it } }, enabled = !busy) {
-                        Text(destination?.toString() ?: "Choose destination directory")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton({ pickDirectory()?.let { destination = it } }, enabled = !busy,
+                            modifier = Modifier.weight(1f)) {
+                            Text(destination?.toString() ?: "Choose destination directory", maxLines = 1)
+                        }
+                        OutlinedButton({
+                            val dir = destination ?: pickDirectory() ?: return@OutlinedButton
+                            destination = dir
+                            runTask { recoveries = interruptedBackups(dir) }
+                        }, enabled = !busy) { Text("Interrupted backups") }
                     }
                 } else {
                     val plan = review!!

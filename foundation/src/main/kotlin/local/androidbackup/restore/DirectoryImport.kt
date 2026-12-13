@@ -9,6 +9,7 @@ import local.androidbackup.device.legacyStorageRoots
 import local.androidbackup.backup.REMOVABLE
 import local.androidbackup.backup.removableVolume
 import local.androidbackup.backup.removableDestination
+import local.androidbackup.backup.checkManifestDepth
 import local.androidbackup.backup.AppPreview
 import local.androidbackup.backup.MAX_THUMBNAILS
 import local.androidbackup.backup.readPreview
@@ -47,19 +48,6 @@ private fun JsonObject.optional(key: String) = get(key)?.jsonPrimitive?.contentO
 
 private fun JsonObject.strings(key: String) =
     getValue(key).jsonArray.map { it.jsonPrimitive.content }
-
-private fun checkManifestDepth(json: String) {
-    var depth = 0
-    var quoted = false
-    var escaped = false
-    for (c in json) when {
-        escaped -> escaped = false
-        quoted && c == '\\' -> escaped = true
-        c == '"' -> quoted = !quoted
-        !quoted && (c == '[' || c == '{') -> require(++depth <= 32) { "Manifest is nested too deeply." }
-        !quoted && (c == ']' || c == '}') -> depth--
-    }
-}
 
 suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): Snapshot =
     withContext(Dispatchers.IO) {

@@ -38,3 +38,7 @@ The desktop restore wizard retains the selection, staging location, reviewed dec
 ## Execution presentation
 
 The two engines emit structured item milestones alongside their existing overall progress callbacks. The desktop reduces these milestones into per-item and per-component state and a bounded diagnostic log. Queued labels describe the reviewed selection. Verified labels come from a published backup or verified target readback. Backup component status separately records verified staging and reuse. The queue and log are local to the current execution and retain their results through the results screen.
+
+## Recovery and result export
+
+A directory scan reads bounded journal summaries only on request. The backup workflow reconstructs the selection and compares the freshly inspected plan with the original staging key. Confirmation still goes through the ordinary locked writer and its verified-reuse path. The execution queue maps final states to typed report rows, leaving identifiers and raw diagnostic text outside the exporter.
