@@ -1,5 +1,9 @@
 # Implementation status
 
+## 2026-12-13 · Directory backup and connectivity
+
+**#28** Optional preview failures now produce warnings. Older thumbnail hashes are ignored. Payload SHA-256, bounded PNG decoding and publication checks remain mandatory.
+
 ## 2026-12-12 · Portable app previews and device profiles (#25 and #26)
 
 **#25** adds optional version 1 application labels and checked PNG thumbnails. Restore prefers the saved preview. Tests move the snapshot, remove the profile, verify that the APK parser is bypassed, exercise legacy fallback and reject unsafe, damaged and oversized metadata. Preview failures during extraction leave the APK backup available. Referenced thumbnails must pass integrity checks. [Snapshot format](BACKUP_FORMAT.md#portable-app-previews)

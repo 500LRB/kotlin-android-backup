@@ -342,33 +342,33 @@ class DirectoryBackupTest {
     }
 
     @Test
-    fun thumbnailsAreForcedBeforePublicationAndRetryDoesNotDependOnThePreview() = runBlocking {
+    fun thumbnailSyncFailureOmitsPreviewAndCommitsVerifiedPayload() = runBlocking {
         val sync = RecordingSync().apply { failAt = "thumbnail" }
-        var label = "First"
         val writer = DirectoryBackup(null, { Long.MAX_VALUE }, { _, _ -> throw UnsupportedOperationException() },
-            sync, previews = { _, _ -> AppPreview(label, thumbnail()) })
-        val failed = runCatching {
-            writer.write(root, plan, { _, file, _ -> Files.write(file, bytes) }, { item }, {})
-        }
-        assertEquals("thumbnail", failed.exceptionOrNull()?.message)
-        assertEquals(0, committed())
-        label = "Retry"
-        sync.failAt = null
-        val saved = writer.write(root, plan, { _, _, _ -> error("Unexpected transfer") }, { item }, {})
-        assertTrue(sync.calls.lastIndexOf("thumbnail") < sync.calls.indexOf("manifest"))
-        val preview = importDirectory(saved.directory).items.single().preview
-        assertEquals(label, preview?.label)
-        assertArrayEquals(thumbnail(), preview?.png)
+            sync, previews = { _, _ -> AppPreview("Notes", thumbnail()) })
+        val saved = writer.write(root, plan, { _, file, _ -> Files.write(file, bytes) }, { item }, {})
+        assertTrue(saved.warnings.any { "preview" in it })
+        assertFalse(Files.exists(saved.directory.resolve("icon-0.png")))
+        assertNull(importDirectory(saved.directory).items.single().preview)
     }
 
     @Test
-    fun importRejectsUnboundedInvalidAndDamagedPreviews() = runBlocking {
+    fun damagedPreviewsAreDiscardedWithoutWeakeningPayloadChecks() = runBlocking {
         val png = thumbnail()
         val directory = DirectoryBackup(previews = { _, _ -> AppPreview("Notes", png) })
             .write(root, plan, { _, file, _ -> Files.write(file, bytes) }, { item }, {}).directory
         val manifest = directory.resolve("manifest.json")
         val original = Files.readString(manifest)
         val icon = directory.resolve("icon-0.png")
+        assertFalse(original.substringAfter("\"thumbnail\":{").substringBefore("}").contains("sha256"))
+        Files.writeString(manifest, original.replace("\"thumbnail\":{", "\"thumbnail\":{\"sha256\":\"ignored\","))
+        assertArrayEquals(png, importDirectory(directory).items.single().preview?.png)
+        suspend fun assertDiscarded() {
+            val snapshot = importDirectory(directory)
+            assertEquals(1, snapshot.discardedPreviews)
+            assertNull(snapshot.items.single().preview)
+            assertEquals(item.parts, snapshot.items.single().parts.map { it.part })
+        }
         for (changed in listOf(
             original.replace("icon-0.png", "../outside.png"),
             original.replace("Notes", "n".repeat(161)),
@@ -377,17 +377,19 @@ class DirectoryBackupTest {
         )) {
             assertNotEquals(original, changed)
             Files.writeString(manifest, changed)
-            assertTrue(runCatching { importDirectory(directory) }.isFailure)
+            assertDiscarded()
         }
         Files.writeString(manifest, original)
-        Files.write(icon, ByteArray(png.size))
-        assertTrue(runCatching { importDirectory(directory) }.isFailure)
+        Files.write(icon, png.copyOf().also { it[29] = (it[29].toInt() xor 1).toByte() })
+        assertDiscarded()
         Files.delete(icon)
-        assertTrue(runCatching { importDirectory(directory) }.isFailure)
+        assertDiscarded()
         if (java.io.File.separatorChar == '/') {
             Files.createSymbolicLink(icon, Files.write(root.resolve("outside.png"), png))
-            assertTrue(runCatching { importDirectory(directory) }.isFailure)
+            assertDiscarded()
         }
+        Files.write(directory.resolve("item-0-0.apk"), ByteArray(4))
+        assertTrue(runCatching { importDirectory(directory) }.isFailure)
         assertThrows(IllegalArgumentException::class.java) { AppPreview(null, thumbnail(49)) }
         assertThrows(IllegalArgumentException::class.java) { AppPreview(null, ByteArray(16385)) }
         Unit

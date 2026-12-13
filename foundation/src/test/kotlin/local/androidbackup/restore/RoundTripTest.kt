@@ -190,7 +190,13 @@ class RoundTripTest {
 
     @Test
     fun signedSplitAndFileRoundTripAcrossProfilesWithConflict() = runBlocking {
-        val snapshot = importDirectory(backup())
+        val directory = backup()
+        val manifest = directory.resolve("manifest.json")
+        Files.writeString(manifest, Files.readString(manifest).replaceFirst(
+            "\"category\":", "\"preview\":{\"thumbnail\":{\"file\":\"icon-0.png\",\"size\":100}},\"category\":"
+        ))
+        val snapshot = importDirectory(directory)
+        assertEquals(1, snapshot.discardedPreviews)
         val target = Target()
         target.files[document] = "existing".toByteArray()
         val engine = target.engine()

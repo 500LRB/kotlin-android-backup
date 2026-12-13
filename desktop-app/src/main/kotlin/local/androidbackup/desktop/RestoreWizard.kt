@@ -69,6 +69,8 @@ internal class RestoreWizard {
                 return@Column
             }
             val source = snapshot
+            if (source != null && source.discardedPreviews > 0)
+                Notice("Ignored ${source.discardedPreviews} missing or invalid app preview(s).")
             val plan = review
             if (message.isNotBlank()) Notice(message)
             val execution = queue

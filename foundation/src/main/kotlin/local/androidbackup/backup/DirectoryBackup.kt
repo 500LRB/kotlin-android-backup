@@ -354,6 +354,7 @@ class DirectoryBackup internal constructor(
                             }
                             val collected = mutableMapOf<Int, AppPreview>()
                             var thumbnailBudget = MAX_THUMBNAILS
+                            var previewMissing = false
                             for ((i, c) in plan.items.withIndex()) {
                                 currentItem = c.choice.id
                                 val packageSigners = mutableSetOf<List<String>>()
@@ -491,12 +492,19 @@ class DirectoryBackup internal constructor(
                                         throw cancelled
                                     } catch (_: Exception) {
                                         null // Presentation failures cannot invalidate a verified APK set.
-                                    } ?: continue
+                                    }
+                                    if (preview == null) {
+                                        previewMissing = true
+                                        continue
+                                    }
                                     val size = preview.png?.size ?: 0
                                     if (size <= thumbnailBudget) {
                                         collected[i] = preview
                                         thumbnailBudget -= size
-                                    } else if (preview.label != null) collected[i] = AppPreview(preview.label, null)
+                                    } else {
+                                        previewMissing = true
+                                        if (preview.label != null) collected[i] = AppPreview(preview.label, null)
+                                    }
                                 }
                             }
                             var metadataRechecks = 0
@@ -544,10 +552,20 @@ class DirectoryBackup internal constructor(
                                                 ),
                                         )
                                 )
-                            val finalManifest = if (collected.isEmpty()) manifest else addPreviews(
-                                manifest, manifestLimit - manifestBytes(manifest).size,
+                            var finalManifest = if (collected.isEmpty()) manifest else addPreviews(
+                                manifest, manifestLimit - manifestBytes(manifest).size - 128,
                                 collected, output, created, sync,
-                            )
+                            ) { previewMissing = true }
+                            if (previewMissing) {
+                                warnings += "Some optional app previews were omitted."
+                                // A nearly full payload-only manifest may have no space for a warning.
+                                if (manifestBytes(finalManifest).size <= manifestLimit - 128) {
+                                    finalManifest = JsonObject(finalManifest + mapOf(
+                                        "warnings" to JsonArray(warnings.map(::JsonPrimitive)),
+                                        "result" to JsonPrimitive("Completed with warnings"),
+                                    ))
+                                }
+                            }
                             val file = output.resolve("manifest.json")
                             created.add(file)
                             Files.write(

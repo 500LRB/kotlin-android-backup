@@ -32,7 +32,7 @@ data class RestoreItem(
     val preview: AppPreview? = null,
 )
 
-data class Snapshot(val id: UUID, val sourceUser: Int, val items: List<RestoreItem>)
+data class Snapshot(val id: UUID, val sourceUser: Int, val items: List<RestoreItem>, val discardedPreviews: Int = 0)
 
 private val hashPattern = Regex("[0-9a-f]{64}")
 private val folders = setOf("DCIM", "Pictures", "Movies", "Music", "Download", "Documents")
@@ -94,6 +94,7 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
         val user = json.string("user").toInt().also { require(it >= 0) }
         val signatures = json.getValue("signerCertificateSha256").jsonObject
         var thumbnailBudget = MAX_THUMBNAILS
+        var discarded = 0
         val entries = mutableListOf<RestoreItem>()
         val seen = mutableSetOf<String>()
         fun add(item: RestoreItem) {
@@ -105,7 +106,7 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
             val category = item.string("category")
             val app = category in setOf("User apps", "System apps")
             val source = item.string("source")
-            require(app || "preview" !in item)
+            if (!app && "preview" in item) discarded++
             require(item.string("privateData") == "not selected")
             fun relative(path: String): String {
                 val prefix = "/storage/emulated/$user/"
@@ -177,10 +178,17 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
                         category,
                         item.optional("versionName"),
                         item["preview"]?.let {
-                            val preview = readPreview(root, i, it.jsonObject)
-                            thumbnailBudget -= preview.png?.size ?: 0
-                            require(thumbnailBudget >= 0) { "Too many thumbnail bytes." }
-                            preview
+                            try {
+                                readPreview(root, i, it.jsonObject) { bytes ->
+                                    require(bytes <= thumbnailBudget)
+                                    thumbnailBudget -= bytes
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                discarded++
+                                null
+                            }
                         },
                     )
                 )
@@ -206,5 +214,5 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
         ) {
             "Conflicting file and directory paths."
         }
-        Snapshot(uuid, user, entries)
+        Snapshot(uuid, user, entries, discarded)
     }

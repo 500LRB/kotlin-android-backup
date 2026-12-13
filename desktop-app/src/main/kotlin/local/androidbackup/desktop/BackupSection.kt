@@ -172,6 +172,7 @@ internal fun BackupContent(
                     )
                     Detail(saved?.directory?.toString() ?: destination.toString())
                     saved?.durabilityWarning?.let { Notice(it) }
+                    saved?.warnings?.firstOrNull { "optional app previews" in it }?.let { Notice(it) }
                     if (state.warningCount > 0)
                         Detail("${state.warningCount} warning(s) in diagnostic log")
                     ExecutionQueueView(execution, Modifier.weight(1f)) { id ->
