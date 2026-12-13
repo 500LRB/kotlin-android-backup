@@ -6,6 +6,8 @@
 
 **#29** Experimental directory operations now use explicit profile checks, legacy size and storage fallbacks, independent SHA-256 readback and per-item restore checks. Hardware testing remains open.
 
+**#30** Shared presentation metadata is bounded and independently removable. Profile IDs never determine backup identity. Cross-profile tests check transfer counts, version and locale changes, migration, restart and snapshot hashes.
+
 ## 2026-12-12 · Portable app previews and device profiles (#25 and #26)
 
 **#25** adds optional version 1 application labels and checked PNG thumbnails. Restore prefers the saved preview. Tests move the snapshot, remove the profile, verify that the APK parser is bypassed, exercise legacy fallback and reject unsafe, damaged and oversized metadata. Preview failures during extraction leave the APK backup available. Referenced thumbnails must pass integrity checks. [Snapshot format](BACKUP_FORMAT.md#portable-app-previews)

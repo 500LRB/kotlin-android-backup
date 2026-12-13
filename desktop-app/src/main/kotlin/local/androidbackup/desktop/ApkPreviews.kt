@@ -34,6 +34,7 @@ internal class ApkPreviews(
     private val source: BackupSource,
     private val profiles: DeviceProfiles? = null,
     private val profileKey: String? = null,
+    private val locale: String? = null,
 ) {
     private val lock = Mutex()
     private val cache = LinkedHashMap<String, CachedPreview>(16, 0.75f, true)
@@ -44,7 +45,7 @@ internal class ApkPreviews(
     }
 
     suspend fun load(item: Choice, version: String?, files: List<FileInfo>, selected: Boolean): AppBadge? =
-        withContext(Dispatchers.IO) { resolve(item, version, files, selected)?.badge() }
+        withContext(Dispatchers.IO) { resolve(item, version, files, selected)?.badge()?.copy(provisional = !selected) }
 
     suspend fun reviewed(item: Capture): AppBadge? =
         withContext(Dispatchers.IO) { fromCapture(item, null)?.badge() }
@@ -62,7 +63,8 @@ internal class ApkPreviews(
     ): AppPreview? = lock.withLock {
         val base = files.firstOrNull { it.path.endsWith("/base.apk") } ?: files.singleOrNull()
             ?: return@withLock null
-        val device = profileKey?.takeIf { version != null && files.all { it.modifiedSeconds != null } }
+        val profile = profileKey
+        val device = profile?.takeIf { version != null && files.all { it.modifiedSeconds != null } }
         val key = digest(buildString {
             appendLine(device)
             appendLine(item.id)
@@ -74,8 +76,29 @@ internal class ApkPreviews(
                 appendLine(file.modifiedSeconds)
             }
         }.encodeToByteArray())
-        val cached = cache[key] ?: device?.let {
-            runCatching { profiles?.lookup(it, item.id, key) }.getOrNull()
+        // Installation directories and mtimes differ across devices. Even identical
+        // resource context only yields a hint until we check the base APK digest.
+        val context = digest(buildString {
+            appendLine(item.id)
+            appendLine(version)
+            appendLine(java.util.Locale.getDefault().toLanguageTag())
+            appendLine(locale)
+            files.sortedBy { it.path.substringAfterLast('/') }.forEach {
+                appendLine(it.path.substringAfterLast('/'))
+                appendLine(it.size)
+            }
+        }.encodeToByteArray())
+        val memory = cache[key]
+        val shared = if (memory == null && version != null && profile != null)
+            runCatching { profiles?.lookup(profile, item.id, key, context) }.getOrNull() else null
+        if (!selected && expectedHash == null) return@withLock (memory ?: shared)?.preview
+        val cached = memory ?: shared?.takeIf {
+            if (expectedHash != null) it.hash == expectedHash
+            else try {
+                source.previewDigest(base) == it.hash
+            } catch (_: local.androidbackup.adb.AdbFailure) {
+                false
+            }
         }
         val entry = if (cached != null && (expectedHash == null || cached.hash == expectedHash)) cached
         else {
@@ -92,7 +115,7 @@ internal class ApkPreviews(
             } catch (_: Exception) {
                 null // Unreadable APKs and unsupported resources are optional.
             } ?: return@withLock null
-            if (device != null) runCatching { profiles?.save(device, item.id, key, fresh) }
+            if (profile != null && version != null) runCatching { profiles?.save(profile, item.id, context, fresh) }
             fresh
         }
         cache[key] = entry

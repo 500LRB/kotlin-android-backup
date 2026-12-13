@@ -271,6 +271,16 @@ class BackupSource(
         )
     }
 
+    /** A hint must not trigger a host readback of the APK just to check a cache hit. */
+    suspend fun previewDigest(file: FileInfo): String? {
+        validate()
+        require(safePath(file.path))
+        val path = quote(file.path)
+        if (canonical(path) != file.path) return null
+        val reply = runner.execute(Command(installation.path, prefix + listOf("shell", "sha256sum", "<", path), timeoutMs = 30_000))
+        return reply.out.trim().substringBefore(' ').takeIf { reply.exit == 0 && it.matches(Regex("[0-9a-f]{64}")) }
+    }
+
     internal suspend fun sourceDigest(path: String, size: Long? = null): String {
         require(safePath(path))
         val command = prefix + listOf("shell", "sha256sum", "<", quote(path))

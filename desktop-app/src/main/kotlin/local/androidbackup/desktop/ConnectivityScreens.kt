@@ -67,7 +67,8 @@ internal fun Settings(s: ScreenState, send: (Action) -> Unit, browse: () -> Stri
         }
         Panel {
             Heading("Saved device profiles")
-            Detail("Last known information only. Removing a profile clears its saved app previews. Backups and the current session are unchanged.")
+            Detail("Last known information only. Shared previews are independent of profiles. Clearing removes saved previews, including older per-device copies. Backups and the active session are unchanged.")
+            TextButton({ send(Action.ClearPreviews) }, enabled = !transferBusy) { Text("Clear shared previews") }
             if (s.savedDevices.isEmpty()) Detail("No saved devices.")
             s.savedDevices.forEach { device ->
                 Row(verticalAlignment = Alignment.CenterVertically) {

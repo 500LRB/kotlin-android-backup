@@ -150,7 +150,7 @@ internal class BackupSelection {
 
     suspend fun describe(flow: BackupWorkflow, item: Choice) =
         metadata.withLock {
-            val fetch = item.isApp && item in selected && item !in requested && badges[item] == null
+            val fetch = item.isApp && item in selected && item !in requested && (badges[item] == null || badges[item]?.provisional == true)
             if (item in errors || (item in details && (!item.isApp || item in badges) && !fetch))
                 return@withLock
             val info =
@@ -513,6 +513,7 @@ private fun SelectionRow(
             Text(title, style = MaterialTheme.typography.titleSmall)
             if (item.isApp) {
                 if (title != item.id) Detail(item.id)
+                if (badge?.provisional == true) Detail("Cached preview • unconfirmed")
                 Detail(
                     "Version ${info?.versionName ?: "unknown"}  •  Code ${info?.version ?: "unknown"}  •  Android user $user"
                 )

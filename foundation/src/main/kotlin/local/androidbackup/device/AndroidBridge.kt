@@ -96,7 +96,7 @@ class AndroidBridge(private val installation: Installation, private val runner: 
         step("Reading Android properties", 1)
         val properties = mapOf("Manufacturer" to "ro.product.manufacturer", "Model" to "ro.product.model",
             "Android" to "ro.build.version.release", "API level" to "ro.build.version.sdk",
-            "Security patch" to "ro.build.version.security_patch", "CPU ABIs" to "ro.product.cpu.abilist",
+            "Resource locale" to "persist.sys.locale", "Security patch" to "ro.build.version.security_patch", "CPU ABIs" to "ro.product.cpu.abilist",
             "Build fingerprint" to "ro.build.fingerprint")
         for ((label, key) in properties) fields[label] = clean(optional(label, "getprop", key))
         val api = fields["API level"]?.toIntOrNull()

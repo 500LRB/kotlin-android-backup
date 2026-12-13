@@ -39,6 +39,7 @@ internal fun ScreenState.canReboot(target: DeviceSession, mode: RebootMode): Boo
         inventory?.contains(target) == true && info?.let { it.target == target && mode.unavailableReason(it) == null } == true
 
 sealed interface Action {
+    data object ClearPreviews : Action
     data class ForgetDevice(val key: String) : Action
     data class Reboot(val target: DeviceSession, val mode: RebootMode) : Action
     data class Navigate(val page: Page) : Action
@@ -112,6 +113,7 @@ class Workspace(
     fun dispatch(action: Action, transferBusy: Boolean = false) {
         if (s.rebooting && action !is Action.Navigate && action != Action.Refresh) return
         when (action) {
+            Action.ClearPreviews -> if (!transferBusy) scope.launch { updateProfiles { clearPreviews() } }
             is Action.ForgetDevice -> if (!transferBusy && s.savedDevices.any { it.key == action.key }) {
                 scope.launch { updateProfiles { remove(action.key) } }
             }

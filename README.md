@@ -42,7 +42,7 @@ The app remembers theme, custom ADB path and the default **Attempt without root*
 
 ### Saved device profiles
 
-After inspection, **Settings → Saved device profiles** shows last-known device summaries. The app remembers names and small icons locally when a stable Android ID and user are available. Each reconnect still requires authorized inspection. **Remove profile** deletes that summary and its saved previews. Existing backups and the active session are unchanged. Inspecting the device again can create a new profile.
+After inspection, **Settings → Saved device profiles** shows last-known device summaries. The app remembers names and small icons locally when a stable Android ID and user are available. Each reconnect still requires authorized inspection. **Remove profile** deletes that summary. **Clear shared previews** independently removes saved previews for all devices. Unconfirmed shared names and icons are hints until checked against the selected APK. Existing backups and the active session are unchanged. Inspecting the device again can create a new profile.
 
 ## Create a directory backup
 

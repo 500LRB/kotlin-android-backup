@@ -30,7 +30,7 @@ internal class BackupWorkflow(
     private val fastBackup: Boolean = false,
     profiles: DeviceProfiles? = null,
 ) {
-    val previews = ApkPreviews(source, profiles, info.profileKey)
+    val previews = ApkPreviews(source, profiles, info.profileKey, info.fields["Resource locale"])
 
     suspend fun review(items: Set<Choice>) =
         withContext(Dispatchers.IO) {
