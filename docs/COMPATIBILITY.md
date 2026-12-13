@@ -30,4 +30,10 @@ Directory restore requires ordinary authorized ADB, the inspected current profil
 
 ## Experimental legacy Android
 
-Settings offers an opt-in for Android 6.0 and earlier. Android 6.0 retains the standard path with the option off. The opt-in can use explicit current-user reports from the activity service, older ABI properties and `readlink -f` when `realpath` fails. An ambiguous profile still blocks directory operations. Missing provider commands or SHA-256 verification can also prevent an operation. Versions before 6.0 offer experimental inspection only. Legacy behavior is fixture-tested. Physical-device coverage is pending.
+Settings offers an opt-in for Android 6.0 and earlier. Android 6.0 retains the standard path with the option off. The opt-in can use explicit current-user reports from the activity service, older ABI properties and `readlink -f` when `realpath` fails. An ambiguous profile still blocks directory operations. Missing provider commands or SHA-256 verification can also prevent an operation. For API 8–22, explicit opt-in permits best-effort directory operations. This is untested on hardware. In particular, many old builds cannot report the current user or provide a binary-safe exec-out service. Missing identity blocks both workflows.
+
+- Only API 8–16 with explicitly confirmed user 0 may omit multi-user flags and resolve /sdcard to /mnt/sdcard, /storage/sdcard0 or /sdcard. Other profiles require scoped package queries. Legacy public browsing still needs NUL-delimited find and exact path resolution.
+- If stat fails, wc supplies size without a timestamp. If sha256sum fails, backup independently streams up to 256 MiB per file into a temporary local file for SHA-256 before capture and on full recheck. Allow space for this unencrypted readback. Incomplete or unframed streams fail. This can require three full reads.
+- File restore requires a successful empty-input SHA-256 probe and advertised no-clobber move support. Package restore checks package manager help, SDK, ABI, signatures, splits and conflicts. API levels below 21 cannot install splits. Unsupported selections can be skipped. Android remains the final authority.
+
+Simulated tests cover an API 8 style file read, an API 19 target, ambiguous and changed profiles, opt-in and fallback queries. No Android version or OEM is certified by these tests.

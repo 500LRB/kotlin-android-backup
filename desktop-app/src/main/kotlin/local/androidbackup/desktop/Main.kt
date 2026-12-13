@@ -53,7 +53,7 @@ fun main() {
                     if (chooser.showOpenDialog(window) == javax.swing.JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null
                 }
                 LaunchedEffect(screen.page) { if (screen.page == Page.BACKUP) backupStarted = true }
-                if (inspected != null && inspected.canUseDirectoryWorkflows() && user != null && installation != null) {
+                if (inspected != null && inspected.canUseDirectoryWorkflows(screen.prefs.experimentalLegacy) && user != null && installation != null) {
                     val legacy = inspected.fields["API level"]?.toIntOrNull().allowsLegacyQueries(screen.prefs.experimentalLegacy)
                     val engine = remember { local.androidbackup.restore.RestoreEngine(inspected, user, installation, runner, legacy) }
                     val restore = remember { RestoreWizard() }
@@ -65,6 +65,7 @@ fun main() {
                             workspace.dispatch(action, transferBusy)
                         }
                         DesktopScreen(screen, dispatch, browse, {
+                            if (legacy) Notice("Experimental backup and restore • Device support is untested and may fail.")
                             if (screen.rebooting) Detail("Wait for the reboot request to finish.")
                             else if (restoring) restore.Body(engine, scope, pickDirectory, enabled = !backupBusy)
                             else if (restore.busy) Detail("A restore operation is in progress.")
@@ -81,7 +82,7 @@ fun main() {
                         val fast = screen.prefs.fastBackup
                         key(large, fast) {
                             val flow = remember {
-                                val source = local.androidbackup.backup.BackupSource(inspected.target, user, installation, runner, legacy, large)
+                                val source = local.androidbackup.backup.BackupSource(inspected.target, user, installation, runner, legacy, large, inspected.fields["API level"]?.toIntOrNull(), inspected.fields["Legacy storage"])
                                 BackupWorkflow(source, inspected, large, fast, profiles)
                             }
                             BackupContent(flow, {
@@ -94,7 +95,7 @@ fun main() {
                     DesktopScreen(screen, send, browse, {
                         Detail(when {
                             inspected?.fields?.get("API level")?.toIntOrNull()?.let { it < 23 } == true ->
-                                "Directory backup and restore require Android 6.0 or newer. Earlier devices support experimental inspection only."
+                                "Directory backup and restore require Android 6.0 or newer. Experimental operation requires API 8+, opt-in and a confirmed current profile."
                             inspected != null -> "Could not verify the current Android profile. Inspect again to continue."
                             else -> "Inspect an authorized device to continue."
                         })

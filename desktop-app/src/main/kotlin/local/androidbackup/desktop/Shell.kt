@@ -188,7 +188,7 @@ private fun StatusBar(s: ScreenState, send: (Action) -> Unit) {
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.weight(1f)) {
             Text(stage?.let { "Device setup  •  Step ${it.ordinal + 1} of ${Stage.entries.size}  •  ${it.title}" }
-                ?: (s.selected?.let { "${if (s.info?.canUseDirectoryWorkflows() == true) "Device ready" else "Selected device"}  •  ${it.serial}" } ?: "No device selected"),
+                ?: (s.selected?.let { "${if (s.info?.canUseDirectoryWorkflows(s.prefs.experimentalLegacy) == true) "Device ready" else "Selected device"}  •  ${it.serial}" } ?: "No device selected"),
                 style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (stage != null) WizardSteps(Stage.entries.map { it.title }, stage.ordinal)
             val progress = s.progress

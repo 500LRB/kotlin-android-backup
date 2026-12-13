@@ -36,7 +36,9 @@ fun interface CommandRunner {
 class Command(val executable: Path, val args: List<String>, val input: String? = null, val timeoutMs: Long = 8_000,
               val transfer: FileTransfer? = null, val stdoutLimit: Int? = null, val strictStdoutUtf8: Boolean = false)
 
-data class FileTransfer(val file: Path, val expectedBytes: Long, val progress: (Long) -> Unit)
+data class FileTransfer(val file: Path, val expectedBytes: Long, val trailer: String? = null, val progress: (Long) -> Unit) {
+    constructor(file: Path, expectedBytes: Long, progress: (Long) -> Unit) : this(file, expectedBytes, null, progress)
+}
 
 class HostRunner(private val streamLimit: Int = 512 * 1024) : CommandRunner {
     private val permits = Semaphore(4)
@@ -61,14 +63,17 @@ class HostRunner(private val streamLimit: Int = 512 * 1024) : CommandRunner {
                 java.nio.file.Files.newOutputStream(transfer.file).use { sink ->
                     val buffer = ByteArray(65536)
                     var total = 0L
-                    while (true) {
-                        val n = process.inputStream.read(buffer)
+                    while (total < transfer.expectedBytes) {
+                        val n = process.inputStream.read(buffer, 0, minOf(buffer.size.toLong(), transfer.expectedBytes - total).toInt())
                         if (n < 0) break
                         total += n
-                        if (total > transfer.expectedBytes) throw AdbFailure("Source exceeded its reviewed size.")
                         sink.write(buffer, 0, n)
                         transfer.progress(total)
                     }
+                    // exec-out does not reliably propagate remote exit codes.
+                    val marker = transfer.trailer.orEmpty().encodeToByteArray()
+                    if (total != transfer.expectedBytes || !process.inputStream.readNBytes(marker.size).contentEquals(marker) ||
+                        process.inputStream.read() != -1) throw AdbFailure("Incomplete, changed or oversized ADB stream.")
                 }
                 ""
             } }

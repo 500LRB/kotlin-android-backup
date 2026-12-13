@@ -85,7 +85,7 @@ internal fun Settings(s: ScreenState, send: (Action) -> Unit, browse: () -> Stri
             Heading("Advanced compatibility")
             SelectionToggle("Experimental legacy Android support", "Experimental legacy Android support",
                 s.prefs.experimentalLegacy, !transferBusy && !s.rebooting) { send(Action.ExperimentalLegacy(it)) }
-            Detail("For Android 6.0 and earlier. Uses legacy metadata and profile queries when needed. On earlier versions only inspection is available. Device compatibility is untested.")
+            Detail("For Android 6.0 and earlier. Uses legacy metadata and profile queries when needed. Backup and restore before Android 6 are experimental, untested on many devices and may fail.")
         }
     }
 }

@@ -109,7 +109,7 @@ class AndroidBridge(private val installation: Installation, private val runner: 
                 .distinct().joinToString(", ").ifBlank { null }
         }
         if (legacy && fields["Android"] == null && api == 23) fields["Android"] = "6.0 (API 23)"
-        if (legacy && (api ?: 23) < 23) warnings += "Experimental inspection only. Directory backup and restore are unavailable before Android 6.0."
+        if (legacy && (api ?: 23) < 23) warnings += "Experimental backup and restore. Compatibility is untested and operations may fail."
         suspend fun currentUser() = readCurrentUser(legacy) { args -> shell(*args.toTypedArray()) }
         val dynamic = shell("getprop", "ro.boot.dynamic_partitions")
         fields["Dynamic partitions"] = dynamic.out.trim().takeIf { dynamic.exit == 0 && it in setOf("true", "false") }
@@ -121,8 +121,14 @@ class AndroidBridge(private val installation: Installation, private val runner: 
         fields["Visible user IDs"] = optional("User list", "pm", "list", "users")?.let {
             Regex("""UserInfo\{(\d+):""").findAll(it).map { m -> m.groupValues[1] }.distinct().joinToString(", ").ifEmpty { null }
         }
+        if (legacy && api in 8..16 && user == 0) {
+            val root = try { resolveDevicePath("'/sdcard'", true) { args -> shell(*args.toTypedArray()) } }
+            catch (_: AdbFailure) { null }
+            fields["Legacy storage"] = root?.takeIf { it in legacyStorageRoots }
+        }
         val count = user?.let {
-            val reply = shell("pm", "list", "packages", "--user", it.toString())
+            val reply = if (legacy && api in 8..16 && it == 0) shell("pm", "list", "packages")
+                else shell("pm", "list", "packages", "--user", it.toString())
             withContext(Dispatchers.Default) { parsePackageCount(reply) }
         }
         if (count == null) warnings += "Package count unavailable for the current Android user."

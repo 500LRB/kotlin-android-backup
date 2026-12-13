@@ -1,6 +1,8 @@
 package local.androidbackup.backup
 
 import java.nio.file.Path
+import java.nio.file.Files
+import local.androidbackup.device.legacyStorageRoots
 import local.androidbackup.adb.*
 import local.androidbackup.core.DeviceSession
 import local.androidbackup.device.readCurrentUser
@@ -50,6 +52,8 @@ class BackupSource(
     private val runner: CommandRunner,
     private val experimentalLegacyProfile: Boolean = false,
     private val allowLargeBackups: Boolean = false,
+    private val api: Int? = null,
+    legacyRoot: String? = null,
 ) {
     init {
         require(user >= 0)
@@ -67,7 +71,11 @@ class BackupSource(
             runner.execute(Command(installation.path, prefix + "shell" + args))
         }
 
-    private val root = "/storage/emulated/$user"
+    // Never remove --user on multi-user Android, even if a vendor pm rejects it.
+    private val ownerOnly = experimentalLegacyProfile && api in 8..16 && user == 0
+    internal val userArguments = if (ownerOnly) emptyList() else listOf("--user", user.toString())
+    internal val root = legacyRoot?.takeIf { ownerOnly && it in legacyStorageRoots }
+        ?: "/storage/emulated/$user"
     val folders = listOf("DCIM", "Pictures", "Movies", "Music", "Download", "Documents")
 
     suspend fun validate() {
@@ -93,7 +101,7 @@ class BackupSource(
                 "System apps" -> "-s"
                 else -> error("Unknown category")
             }
-        return shell("pm", "list", "packages", flag, "--user", user.toString())
+        return shell("pm", "list", "packages", flag, *userArguments.toTypedArray())
             .lineSequence()
             .filter(String::isNotBlank)
             .map {
@@ -164,7 +172,7 @@ class BackupSource(
             } else paths = listOf(item.id)
         } else {
             checkPackage(item.id)
-            val output = shell("pm", "path", "--user", user.toString(), item.id)
+            val output = shell("pm", "path", *userArguments.toTypedArray(), item.id)
             paths =
                 output.lines().map {
                     require(it.startsWith("package:") && it.endsWith(".apk")) {
@@ -173,6 +181,8 @@ class BackupSource(
                     it.removePrefix("package:")
                 }
             require(paths.distinct().size == paths.size && paths.isNotEmpty())
+            if (experimentalLegacyProfile && api in 8..20)
+                require(paths.size == 1) { "Unexpected split APKs on a pre-Lollipop device." }
             val codeRoots =
                 listOf(
                     "/data/app/",
@@ -216,8 +226,17 @@ class BackupSource(
                 val q = quote(path)
                 if (canonical(q) != path)
                     throw AdbFailure("Source is a link or cannot be resolved: $path")
-                shell("test", "-f", q)
-                shell("stat", "-c", "'%s %Y'", q)
+                if (experimentalLegacyProfile) {
+                    require(shell("[ -f $q ] && echo regular") == "regular") { "Cannot verify regular file." }
+                    val stat = runner.execute(Command(installation.path, prefix + listOf("shell", "stat", "-c", "'%s %Y'", q)))
+                    if (stat.exit == 0 && stat.out.trim().matches(Regex("[0-9]+ -?[0-9]+"))) stat.out.trim()
+                    else shell("wc", "-c", "<", q).trim().also {
+                        require(it.toLongOrNull() != null) { "Neither stat nor wc could verify file size." }
+                    }
+                } else {
+                    shell("test", "-f", q)
+                    shell("stat", "-c", "'%s %Y'", q)
+                }
             }
             batch.zip(stats) { path, line ->
                 val stat = line.split(' ')
@@ -236,7 +255,7 @@ class BackupSource(
             if (batch.size > 1 && !experimentalLegacyProfile && batch.all { it.size <= 16L * 1024 * 1024 }) {
                 batch.zip(readBatch(batch.map { it.path }, "sha256sum < \"\$p\"", 600_000), ::part)
             } else batch.map { file ->
-                part(file, host(prefix + listOf("shell", "sha256sum", "<", quote(file.path)), 600_000))
+                part(file, sourceDigest(file.path, file.size))
             }
         }
         validate()
@@ -250,6 +269,42 @@ class BackupSource(
             info.directories,
             info.skippedUnsafePaths,
         )
+    }
+
+    internal suspend fun sourceDigest(path: String, size: Long? = null): String {
+        require(safePath(path))
+        val command = prefix + listOf("shell", "sha256sum", "<", quote(path))
+        if (!experimentalLegacyProfile) return host(command, 600_000).substringBefore(' ')
+        val reply = runner.execute(Command(installation.path, command, timeoutMs = 600_000))
+        val hash = reply.out.trim().substringBefore(' ')
+        if (reply.exit == 0 && hash.matches(Regex("[0-9a-f]{64}"))) return hash
+
+        // A separate, size-bounded read replaces the missing device digest. Never
+        // derive the expected hash from the staged backup or the push source.
+        validate()
+        require(canonical(quote(path)) == path) { "Unsafe legacy readback path." }
+        val length = size ?: shell("wc", "-c", "<", quote(path)).toLongOrNull()
+        require(length != null && length in 0..268435456) { "Legacy SHA-256 readback needs a known size up to 256 MiB." }
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val temp = Files.createTempFile("legacy-readback-", ".tmp")
+            try {
+                transfer(path, length, temp) {}
+                require(Files.size(temp) == length) { "Incomplete legacy readback." }
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                Files.newInputStream(temp).use { input ->
+                    val buffer = ByteArray(65536)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        digest.update(buffer, 0, count)
+                    }
+                }
+                validate()
+                java.util.HexFormat.of().formatHex(digest.digest())
+            } finally {
+                Files.deleteIfExists(temp)
+            }
+        }
     }
 
     private fun part(file: FileInfo, output: String): Part {
@@ -293,14 +348,20 @@ class BackupSource(
         progress: (Long) -> Unit,
     ) {
         validate()
+        if (experimentalLegacyProfile) {
+            require(safePath(path) && canonical(quote(path)) == path) { "Unsafe legacy transfer path." }
+            require(shell("[ -f ${quote(path)} ] && echo regular") == "regular")
+        }
         runner
             .execute(
                 Command(
                     installation.path,
                     // ADB exec-out escapes arguments after the command on the host.
-                    prefix + listOf("exec-out", "cat", path),
+                    if (experimentalLegacyProfile) prefix + listOf("exec-out", "sh", "-c",
+                        "cat < \"\$1\" 2>/dev/null && printf ok", "sh", path)
+                    else prefix + listOf("exec-out", "cat", path),
                     timeoutMs = timeoutMs,
-                    transfer = FileTransfer(file, size, progress),
+                    transfer = FileTransfer(file, size, progress).copy(trailer = if (experimentalLegacyProfile) "ok" else null),
                 )
             )
             .checked()

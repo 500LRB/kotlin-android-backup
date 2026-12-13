@@ -5,6 +5,7 @@ import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
+import local.androidbackup.device.legacyStorageRoots
 import local.androidbackup.backup.AppPreview
 import local.androidbackup.backup.MAX_THUMBNAILS
 import local.androidbackup.backup.readPreview
@@ -109,7 +110,8 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
             if (!app && "preview" in item) discarded++
             require(item.string("privateData") == "not selected")
             fun relative(path: String): String {
-                val prefix = "/storage/emulated/$user/"
+                val legacyRoot = legacyStorageRoots.firstOrNull { user == 0 && source.startsWith("$it/") }
+                val prefix = legacyRoot?.let { "$it/" } ?: "/storage/emulated/$user/"
                 require(
                     path.length <= 4096 && path.startsWith(prefix) && path.none(Char::isISOControl)
                 )

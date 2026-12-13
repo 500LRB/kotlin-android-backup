@@ -30,9 +30,9 @@ data class ScreenState(
     val wirelessBusy: Boolean = false, val wirelessMessage: String? = null, val services: List<String> = emptyList()
 )
 
-internal fun Inspection.canUseDirectoryWorkflows(): Boolean =
+internal fun Inspection.canUseDirectoryWorkflows(experimental: Boolean = false): Boolean =
     fields["Current user"]?.toIntOrNull()?.let { it >= 0 } == true &&
-        fields["API level"]?.toIntOrNull()?.let { it >= 23 } != false
+        fields["API level"]?.toIntOrNull()?.let { it >= 23 || (experimental && it in 8..22) } != false
 
 internal fun ScreenState.canReboot(target: DeviceSession, mode: RebootMode): Boolean =
     !rebooting && !wirelessBusy && !searching && stage == null && progress == null && selected == target &&
@@ -237,7 +237,7 @@ class Workspace(
             try {
                 val info = client.inspect(target, consent, s.prefs.experimentalLegacy) { mutable.value = s.copy(progress = it) }
                 if (info.profileKey != null) updateProfiles { remember(info) }
-                val backupReady = info.canUseDirectoryWorkflows()
+                val backupReady = info.canUseDirectoryWorkflows(s.prefs.experimentalLegacy)
                 val next = setupDestination?.takeIf { backupReady }
                 setupDestination = null
                 mutable.value = s.copy(info = info, progress = null, stage = null,

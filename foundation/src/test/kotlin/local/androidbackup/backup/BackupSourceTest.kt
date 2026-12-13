@@ -110,6 +110,43 @@ class BackupSourceTest {
     }
 
     @Test
+    fun legacyOwnerUsesExplicitProfileCanonicalPathAndIndependentReadback() = runBlocking {
+        val path = "/mnt/sdcard/Documents/a"
+        var reads = 0
+        var active = 0
+        val runner = CommandRunner { req ->
+            val args = req.args.drop(2)
+            if ("devices" !in req.args) assertEquals(listOf("-t", "7"), req.args.take(2))
+            val out = when {
+                "devices" in req.args -> "List of devices attached\nphone device transport_id:7"
+                "get-serialno" in args -> "phone"
+                "dumpsys" in args -> "mCurrentUser=$active"
+                "readlink" in args -> path
+                args.last().contains("echo regular") -> "regular"
+                "wc" in args -> "3"
+                "exec-out" in args -> {
+                    reads++
+                    assertEquals(path, args.last())
+                    java.nio.file.Files.writeString(requireNotNull(req.transfer).file, "abc")
+                    ""
+                }
+                else -> return@CommandRunner Reply(1, "", "missing")
+            }
+            Reply(0, out, "")
+        }
+        val provider = BackupSource(DeviceSession("phone", 7), 0, Installation(Path.of("adb"), "1", null),
+            runner, experimentalLegacyProfile = true, api = 8, legacyRoot = "/mnt/sdcard")
+        val choice = Choice(path, "Documents")
+        val part = provider.inspect(choice).parts.single()
+        assertNull(part.modifiedSeconds)
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", part.hash)
+        assertEquals(1, reads)
+        active = 10
+        assertTrue(runCatching { provider.inspect(choice) }.exceptionOrNull() is SessionLost)
+        assertEquals(1, reads)
+    }
+
+    @Test
     fun execOutReceivesTheLiteralDevicePath() = runBlocking {
         for (path in listOf("/data/app/~~fixture/example.app-abc==/base.apk", file)) {
             val provider = source { args ->

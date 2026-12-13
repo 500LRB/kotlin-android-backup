@@ -24,6 +24,8 @@ internal suspend fun readCurrentUser(
 
 fun Int?.allowsLegacyQueries(enabled: Boolean): Boolean = enabled && this != null && this in 1..23
 
+internal val legacyStorageRoots = setOf("/mnt/sdcard", "/storage/sdcard0", "/sdcard")
+
 /** Keep the same exact canonical path check when older builds lack realpath. */
 internal suspend fun resolveDevicePath(
     quotedPath: String,
@@ -31,6 +33,6 @@ internal suspend fun resolveDevicePath(
     shell: suspend (List<String>) -> Reply,
 ): String {
     val primary = shell(listOf("realpath", quotedPath))
-    if (!experimentalLegacy || primary.exit == 0) return primary.checked()
+    if (!experimentalLegacy || (primary.exit == 0 && primary.out.startsWith("/"))) return primary.checked()
     return shell(listOf("readlink", "-f", quotedPath)).checked()
 }
