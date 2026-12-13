@@ -52,7 +52,7 @@ internal class BackupWorkflow(
     ): BackupResult {
         source.validate()
         return DirectoryBackup(previews = previews::fromCapture) { choice -> source.describe(choice).also { source.validate() } }
-            .write(destination, plan, source::copy, source::inspect, status, event)
+            .write(destination, plan, source.batchCopier(), source::inspect, status, event)
     }
 }
 

@@ -344,6 +344,31 @@ class BackupSource(
     private fun safePath(path: String) = path.length <= 4096 && path.startsWith('/') &&
         path.none(Char::isISOControl) && path.drop(1).split('/').none { it.isEmpty() || it == "." || it == ".." }
 
+    /** One sequential copier per execution. Never carry validation across plans or retries. */
+    fun batchCopier(): suspend (Part, Path, (Long) -> Unit) -> Unit = batchCopier(System::nanoTime)
+
+    internal fun batchCopier(clock: () -> Long): suspend (Part, Path, (Long) -> Unit) -> Unit {
+        var remaining = 0
+        var checkedAt = 0L
+        return { part, file, progress ->
+            if (experimentalLegacyProfile) copy(part, file, progress)
+            else {
+                if (remaining == 0 || clock() - checkedAt >= 2_000_000_000L) {
+                    validate()
+                    checkedAt = clock()
+                    remaining = 32
+                }
+                try {
+                    transfer(part.path, part.size, file, validated = true, progress = progress)
+                    remaining--
+                } catch (failure: Exception) {
+                    remaining = 0
+                    throw failure
+                }
+            }
+        }
+    }
+
     suspend fun copy(part: Part, file: Path, progress: (Long) -> Unit) =
         transfer(part.path, part.size, file, progress = progress)
 
@@ -355,11 +380,13 @@ class BackupSource(
         size: Long,
         file: Path,
         timeoutMs: Long = 900_000,
+        validated: Boolean = false,
         progress: (Long) -> Unit,
     ) {
-        validate()
+        require(safePath(path) && size >= 0)
+        if (!validated) validate()
         if (experimentalLegacyProfile) {
-            require(safePath(path) && canonical(quote(path)) == path) { "Unsafe legacy transfer path." }
+            require(canonical(quote(path)) == path) { "Unsafe legacy transfer path." }
             require(shell("[ -f ${quote(path)} ] && echo regular") == "regular")
         }
         runner
@@ -369,9 +396,9 @@ class BackupSource(
                     // ADB exec-out escapes arguments after the command on the host.
                     if (experimentalLegacyProfile) prefix + listOf("exec-out", "sh", "-c",
                         "cat < \"\$1\" 2>/dev/null && printf ok", "sh", path)
-                    else prefix + listOf("exec-out", "cat", path),
+                    else prefix + listOf("exec-out", "sh", "-c", checkedRead, "sh", user.toString(), path),
                     timeoutMs = timeoutMs,
-                    transfer = FileTransfer(file, size, progress).copy(trailer = if (experimentalLegacyProfile) "ok" else null),
+                    transfer = FileTransfer(file, size, "ok", progress),
                 )
             )
             .checked()
@@ -383,3 +410,19 @@ class BackupSource(
 
     private fun quote(path: String) = "'" + path.replace("'", "'\\''") + "'"
 }
+
+// exec-out can merge diagnostics into stdout and may lose the remote exit code.
+// Pass the user and path as literal positional arguments. The sentinel after readlink
+// preserves trailing newlines. The host requires the trailer even for empty files.
+internal val checkedRead = """
+    exec 2>/dev/null
+    [ "${'$'}(am get-current-user)" = "${'$'}1" ] || exit 20
+    p=${'$'}2
+    [ -f "${'$'}p" ] || exit 21
+    {
+        actual=${'$'}(readlink /proc/self/fd/3 && printf .) || exit 22
+        [ "${'$'}actual" = "${'$'}(printf '%s\n.' "${'$'}p")" ] || exit 23
+        [ -f /proc/self/fd/3 ] || exit 24
+        cat <&3 && printf ok
+    } 3< "${'$'}p"
+""".trimIndent()
