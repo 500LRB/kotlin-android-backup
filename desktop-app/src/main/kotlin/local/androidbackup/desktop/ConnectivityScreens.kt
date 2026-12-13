@@ -41,6 +41,18 @@ internal fun Settings(s: ScreenState, send: (Action) -> Unit, browse: () -> Stri
                     Text("Official Platform Tools")
                 }
             }
+            val progress = s.toolsProgress
+            if (progress == null) {
+                Detail("Download Google Platform Tools 37.0.3 and use its ADB in the app-managed folder. Review the SDK terms on the official page before accepting.")
+                OutlinedButton({ send(Action.InstallTools) }, enabled = !transferBusy && !s.searching && !s.wirelessBusy && !s.rebooting) {
+                    Text("Accept SDK terms and install managed ADB")
+                }
+            } else {
+                Detail("${progress.phase} • ${formatSize(progress.bytes.toLong())}")
+                if (progress.total > 0) LinearProgressIndicator(progress = { progress.bytes.toFloat() / progress.total })
+                else LinearProgressIndicator()
+                TextButton({ send(Action.CancelInstall) }) { Text("Cancel installation") }
+            }
             if (showUrl) SelectionContainer { Detail(Product.toolsPage) }
         }
         Panel {
@@ -145,11 +157,11 @@ internal fun DeviceList(s: ScreenState, send: (Action) -> Unit) {
 }
 
 @Composable
-internal fun Wireless(s: ScreenState, send: (Action) -> Unit) {
+internal fun Wireless(s: ScreenState, send: (Action) -> Unit, transferBusy: Boolean = false) {
     var pairAddress by remember { mutableStateOf("") }
     var connectAddress by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
-    val enabled = s.installation != null && !s.wirelessBusy
+    val enabled = s.installation != null && !s.wirelessBusy && !transferBusy && s.toolsProgress == null
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Detail("On Android 11 or later, open Wireless debugging in Developer options on a trusted network.")
         if (s.installation == null) Notice("Validate ADB in Settings to use wireless debugging.")
@@ -166,11 +178,41 @@ internal fun Wireless(s: ScreenState, send: (Action) -> Unit) {
             }
         }
         Panel {
-            Heading("Connect a paired device")
+            Heading("Connect a device")
             Detail("Use the IP and connection port on the main Wireless debugging screen.")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(connectAddress, { connectAddress = it }, Modifier.weight(1f), label = { Text("IP and connection port") }, singleLine = true)
                 Button({ send(Action.Connect(connectAddress)) }, enabled = enabled && connectAddress.isNotBlank()) { Text("Connect") }
+            }
+        }
+        Panel {
+            Heading("Saved connection endpoints")
+            Detail("Only connection addresses are saved locally. Select an address, then choose Connect.")
+            TextButton({ send(Action.SaveEndpoint(connectAddress)) }, enabled = connectAddress.isNotBlank()) { Text("Save connection address") }
+            s.prefs.endpoints.forEach { endpoint ->
+                Row {
+                    TextButton({ connectAddress = endpoint }) { Text(endpoint) }
+                    TextButton({ send(Action.ForgetEndpoint(endpoint)) }) { Text("Forget") }
+                }
+            }
+        }
+        Panel {
+            Heading("Legacy USB-assisted TCP/IP")
+            val target = s.selected
+            val usb = target != null && s.info?.target == target &&
+                s.inventory?.devices?.any { it.connection == Connection.USB && s.inventory.target(it) == target } == true
+            var trusted by remember(target, usb) { mutableStateOf(false) }
+            if (!usb) Detail("Select and inspect an authorized USB connection first.")
+            else {
+                Notice("Restarts ADB on ${target.serial} and exposes port 5555 to the network without modern TLS pairing. Use only a trusted private network. Return to USB mode or disable debugging when finished.")
+                Toggle("I trust this network and approve TCP/IP debugging", trusted) { trusted = it }
+                Button({
+                    trusted = false
+                    send(Action.EnableTcp(requireNotNull(target)))
+                }, enabled = enabled && trusted && !transferBusy && !s.rebooting && s.stage == null) {
+                    Text("Enable TCP/IP on selected USB device")
+                }
+                Detail("After restart, enter the device IP and port 5555 above. Inspect the new connection.")
             }
         }
         Panel {

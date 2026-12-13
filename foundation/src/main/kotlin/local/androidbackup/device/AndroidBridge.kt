@@ -11,6 +11,7 @@ interface DeviceBridge {
     suspend fun pair(endpoint: String, code: String)
     suspend fun connect(endpoint: String)
     suspend fun discoverWireless(): List<String>
+    suspend fun enableTcp(target: DeviceSession) { throw AdbFailure("USB-assisted TCP/IP is unavailable.") }
     suspend fun reboot(target: DeviceSession, mode: RebootMode) { throw AdbFailure("Reboot is unavailable.") }
 }
 
@@ -61,6 +62,15 @@ class AndroidBridge(private val installation: Installation, private val runner: 
     private suspend fun validate(target: DeviceSession) {
         if (!devices().contains(target) || command(target, listOf("get-serialno")).checked() != target.serial)
             throw SessionLost()
+    }
+
+    override suspend fun enableTcp(target: DeviceSession) {
+        val roster = devices()
+        if (roster.devices.none { it.connection == Connection.USB && roster.target(it) == target } ||
+            command(target, listOf("get-serialno")).checked() != target.serial) throw SessionLost()
+        val output = command(target, listOf("tcpip", "5555"), 15_000).checked()
+        if (!output.contains("restarting in TCP mode port: 5555", ignoreCase = true))
+            throw AdbFailure("USB-assisted TCP/IP was not confirmed. Check the device before reconnecting.")
     }
 
     override suspend fun reboot(target: DeviceSession, mode: RebootMode) {

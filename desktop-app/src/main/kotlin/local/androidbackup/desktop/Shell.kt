@@ -66,7 +66,7 @@ fun DesktopScreen(s: ScreenState, send: (Action) -> Unit, browse: () -> String?,
                             Page.OVERVIEW -> Overview(s, send, transferBusy)
                             Page.DEVICES -> DeviceList(s, send)
                             Page.SETTINGS -> Settings(s, send, browse, transferBusy)
-                            Page.WIRELESS -> Wireless(s, send)
+                            Page.WIRELESS -> Wireless(s, send, transferBusy)
                             Page.BACKUP, Page.RESTORE -> backupBody()
                             Page.INFO -> Information(s, send)
                             Page.ABOUT -> Text("${Product.name} is a local desktop utility for inspecting authorized Android devices.\n\nVersion 0.1.0  •  Apache License 2.0\n\nInspect a device to back up or restore APK sets and public files.")

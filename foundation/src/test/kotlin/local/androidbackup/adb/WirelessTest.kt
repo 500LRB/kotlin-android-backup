@@ -8,6 +8,31 @@ import java.nio.file.Path
 
 class WirelessTest {
     private val adb = Installation(Path.of("adb"), "1.0.41", null)
+    @Test fun tcpRestartRequiresFreshUniqueUsbAndMatchingSerial() = runBlocking {
+        val target = local.androidbackup.core.DeviceSession("USB", 7)
+        var row = "USB device usb:1-2 transport_id:7"
+        var serial = "USB"
+        var restarts = 0
+        val bridge = AndroidBridge(adb) { request ->
+            Reply(0, when (request.args) {
+                listOf("devices", "-l") -> "List of devices attached\n$row"
+                listOf("-t", "7", "get-serialno") -> serial
+                listOf("-t", "7", "tcpip", "5555") -> {
+                    restarts++
+                    "restarting in TCP mode port: 5555"
+                }
+                else -> error("Unexpected command")
+            }, "")
+        }
+        bridge.enableTcp(target)
+        serial = "other"
+        assertTrue(runCatching { bridge.enableTcp(target) }.exceptionOrNull() is SessionLost)
+        serial = "USB"
+        row = "USB device transport_id:7"
+        assertTrue(runCatching { bridge.enableTcp(target) }.exceptionOrNull() is SessionLost)
+        assertEquals(1, restarts)
+    }
+
     @Test fun numericEndpointsOnly() {
         assertEquals("[fd00::1]:12345", validateEndpoint(" [fd00::1]:12345 "))
         for (input in listOf("example.com:1", "293.3.2.1:123", "127.0.0.1:65536", "-connect", "127.0.0.1:80;id",

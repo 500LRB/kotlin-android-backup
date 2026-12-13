@@ -141,12 +141,21 @@ class WorkspaceTest {
         }
     }
 
+    @Test fun savingConnectionEndpointsIsExplicitAndValidated() = scenario { model, _ ->
+        model.dispatch(Action.SaveEndpoint("invalid"))
+        assertTrue(model.state.value.prefs.endpoints.isEmpty())
+        repeat(2) { model.dispatch(Action.SaveEndpoint("192.0.2.1:5555")) }
+        assertEquals(listOf("192.0.2.1:5555"), model.state.value.prefs.endpoints)
+        model.dispatch(Action.ForgetEndpoint("192.0.2.1:5555"))
+        assertTrue(model.state.value.prefs.endpoints.isEmpty())
+    }
+
     @Test fun preferencesRoundTripAcrossInstancesAndReplacePreviousValues() {
         val path = files.root.toPath().resolve("app/settings.properties")
         val file = PreferenceFile(path)
         assertEquals(Preferences(), file.load())
         val prefs = Preferences(Theme.Dark, "custom path/设备/adb", false, experimentalLegacy = true,
-            allowLargeBackups = true, fastBackup = true)
+            allowLargeBackups = true, fastBackup = true, endpoints = listOf("192.0.2.12:5555"))
         file.save(prefs)
         assertEquals(prefs, PreferenceFile(path).load())
         file.save(Preferences())

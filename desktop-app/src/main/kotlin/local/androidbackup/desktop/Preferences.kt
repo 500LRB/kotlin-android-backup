@@ -17,6 +17,7 @@ data class Preferences(
     val experimentalLegacy: Boolean = false,
     val allowLargeBackups: Boolean = false,
     val fastBackup: Boolean = false,
+    val endpoints: List<String> = emptyList(),
 )
 
 class PreferenceFile(private val file: Path) {
@@ -28,7 +29,10 @@ class PreferenceFile(private val file: Path) {
             data.getProperty("adbPath", ""), data.getProperty("attemptWithoutRoot")?.toBooleanStrictOrNull() ?: true,
             data.getProperty("experimentalLegacy")?.toBooleanStrictOrNull() ?: false,
             data.getProperty("allowLargeBackups")?.toBooleanStrictOrNull() ?: false,
-            data.getProperty("fastBackup")?.toBooleanStrictOrNull() ?: false)
+            data.getProperty("fastBackup")?.toBooleanStrictOrNull() ?: false,
+            data.getProperty("endpoints", "").split(',').mapNotNull {
+                runCatching { local.androidbackup.adb.validateEndpoint(it) }.getOrNull()
+            }.distinct().take(16))
     }
 
     fun save(prefs: Preferences) {
@@ -41,6 +45,7 @@ class PreferenceFile(private val file: Path) {
                 setProperty("attemptWithoutRoot", prefs.attemptWithoutRoot.toString())
                 setProperty("experimentalLegacy", prefs.experimentalLegacy.toString())
                 setProperty("allowLargeBackups", prefs.allowLargeBackups.toString())
+                setProperty("endpoints", prefs.endpoints.take(16).joinToString(",") { local.androidbackup.adb.validateEndpoint(it) })
                 setProperty("fastBackup", prefs.fastBackup.toString())
             }
             Files.newOutputStream(tmp).use { data.store(it, null) }

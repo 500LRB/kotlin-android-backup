@@ -8,12 +8,16 @@
 | Other desktop distributions and CPU architectures | No test results in this session. |
 | Android API 23 through current | Product target. Device behavior in this session was exercised with synthetic fixtures. No physical phone or emulator was attached. |
 
+The managed installer was exercised with Google’s stable 37.0.3 Linux and Windows ZIPs. Both matched the stable repository checksums and extracted on Linux. Only Linux ADB was executed (version query). The download used curl. The complete in-app HTTPS flow and Windows runtime remain untested. To repeat the archive test, set ANDROID_BACKUP_TOOLS_FIXTURES to a folder containing both official ZIPs with their original names and rerun the tests.
+
+No reproducible device, Android version and operation results were available for the Pixel, Samsung or Windows examples in #32. Record the host and Android versions, device, transport, exercised operations and outcomes when designated tests are available.
+
 ## Feature coverage
 
 | Operation | Current scope |
 | --- | --- |
 | USB and device status | Reads ADB’s roster. Unknown transport stays unknown. Host USB permissions, OEM drivers and OS approval may be required. |
-| Wireless debugging | Android 11+ manual pairing and separate connection ports. On-demand mDNS uses services exposed by the installed ADB. Numeric IP endpoints only. Legacy USB-assisted TCP/IP and saved endpoints are pending. |
+| Wireless debugging | Android 11+ manual pairing and separate connection ports. On-demand mDNS uses services exposed by the installed ADB. Numeric IP endpoints only. USB-assisted TCP/IP requires an inspected, authorized USB target and trusted-network consent. Saved endpoints require manual connection. Both were tested with fixtures. |
 | Read-only metadata | Queries selected transport and current user. Unavailable OEM fields display as unknown. Exposes package count, visible user IDs and accessible filesystem statistics. |
 | Existing root | Shell UID, optional bounded approval probe, denial, unavailable and unknown states. Hardware behavior and root-manager variations await testing. |
 | Device report | Standard ADB observations can be copied to the clipboard. Restoring a report is unavailable. |

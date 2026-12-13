@@ -34,6 +34,10 @@ In GitHub, open **Actions**, select a successful **Desktop packages** run and do
 3. In **Connected devices**, choose an authorized row. Checking existing root with a root manager is optional and may prompt on the device. Choose **Inspect** to read system properties, current user, visible profile IDs, package count, storage, battery and shell privileges. The bottom bar shows the current phase and supports cancellation.
 4. Setup completes after inspection. **Device information** shows the result, field-level unknowns, capability explanations and a copyable report that omits the connection ID. If the target disconnects or its transport changes, select it again.
 
+On x64 Linux or Windows, Settings can download Google Platform Tools 37.0.3 after you accept the SDK terms. It verifies the archive and installs its ADB runtime in a new managed directory. Existing tools are never replaced.
+
+In **Wireless debugging**, save or forget up to 16 connection addresses. Choose an address and press **Connect** to reconnect. For older devices, inspect an authorized USB connection first. Enable legacy TCP/IP only on a trusted private network. This restarts ADB on port 5555 without modern TLS pairing. Connect manually, reselect and inspect. Disable debugging when finished.
+
 **Experimental legacy Android support** in Settings enables best-effort operations before Android 6.0. Compatibility is untested and success is not guaranteed. [Requirements and limits](docs/COMPATIBILITY.md#experimental-legacy-android)
 
 To reboot an inspected device, open **Reboot device** on Overview, choose a mode and confirm the target. Available modes depend on the device. Select the device again after it reconnects.

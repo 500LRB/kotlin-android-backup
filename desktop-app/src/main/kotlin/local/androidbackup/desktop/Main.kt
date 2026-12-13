@@ -32,7 +32,8 @@ fun main() {
             val scope = rememberCoroutineScope()
             val workspace = remember {
                 Workspace(scope, loaded.getOrDefault(Preferences()), if (loaded.isFailure) "Could not load saved preferences." else null,
-                    discovery::find, { AndroidBridge(it, runner) }, { withContext(Dispatchers.IO) { settings.save(it) } }, profiles = profiles)
+                    discovery::find, { AndroidBridge(it, runner) }, { withContext(Dispatchers.IO) { settings.save(it) } }, profiles = profiles,
+                    tools = ManagedTools(appDir.resolve("platform-tools"), windows, discovery))
             }
             val screen by workspace.state.collectAsState()
             val inspected = screen.info
@@ -66,14 +67,15 @@ fun main() {
                         }
                         DesktopScreen(screen, dispatch, browse, {
                             if (legacy) Notice("Experimental backup and restore • Device support is untested and may fail.")
-                            if (screen.rebooting) Detail("Wait for the reboot request to finish.")
+                            if (screen.toolsProgress != null || screen.wirelessBusy) Detail("Wait for the active setup operation to finish.")
+                            else if (screen.rebooting) Detail("Wait for the reboot request to finish.")
                             else if (restoring) restore.Body(engine, scope, pickDirectory, enabled = !backupBusy)
                             else if (restore.busy) Detail("A restore operation is in progress.")
                             else backupBody()
                         }, when {
                             backingUp -> backupBar
-                            restore.busy || restoring -> ({ restore.Bar(engine, scope, !backupBusy && !screen.rebooting) { send(Action.Navigate(Page.OVERVIEW)) } })
-                            screen.page == Page.BACKUP && screen.stage == null && !screen.rebooting -> backupBar
+                            restore.busy || restoring -> ({ restore.Bar(engine, scope, !backupBusy && !screen.rebooting && screen.toolsProgress == null && !screen.wirelessBusy) { send(Action.Navigate(Page.OVERVIEW)) } })
+                            screen.page == Page.BACKUP && screen.stage == null && !screen.rebooting && screen.toolsProgress == null && !screen.wirelessBusy -> backupBar
                             else -> null
                         }, transferBusy)
                     }
