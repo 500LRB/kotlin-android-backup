@@ -13,3 +13,9 @@ Device output is bounded and parsed as data. Backups contain unencrypted persona
 The directory manifest is unsigned. SHA-256 and APK signer checks verify payloads against the values recorded in the manifest. Someone with write access to the backup can replace a payload and update its recorded hash and signer fingerprint. For updates, the currently installed APK provides an independent signer check. For a fresh installation, Android verifies the APK and applies its installation policies. The backup itself provides no independent proof of who created the snapshot or supplied the APK. Restore snapshots from a trusted source.
 
 See the [dependency audit](DEPENDENCY_AUDIT.md) for dependency versions, resolved CVEs and remaining CI advisories.
+
+## Local device profiles
+
+Authorized inspection reads the shell-visible Android ID for the current user. Only a SHA-256 digest scoped to that user is used as the local profile key. Neither ID nor key is included in inspection reports or backup manifests. Missing, malformed or known shared identifiers disable persistence. Changing an Android ID can create a separate profile. A device can misreport metadata, so profile matches never authorize access or replace fresh package and content verification.
+
+The local profile directory contains unencrypted last-known device summaries, timestamps and cached application labels, thumbnails and source digests. These may reveal installed apps. Remove individual profiles in Settings. Backups retain independent, unencrypted previews. Treat names and artwork as untrusted when selecting packages.

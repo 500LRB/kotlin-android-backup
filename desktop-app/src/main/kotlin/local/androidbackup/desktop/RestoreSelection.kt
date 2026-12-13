@@ -13,6 +13,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import local.androidbackup.restore.*
 
+internal fun RestoreItem.loadBadge(parse: (java.nio.file.Path) -> AppBadge? = ::readApkBadge): AppBadge? {
+    preview?.let { return it.badge() }
+    val base = parts.firstOrNull { it.part.path.endsWith("/base.apk") } ?: parts.singleOrNull()
+    return base?.let { runCatching { parse(it.file) }.getOrNull() }
+}
+
 internal class RestoreSelection {
     var selected by mutableStateOf(emptySet<String>())
         private set
@@ -67,13 +73,7 @@ internal class RestoreSelection {
         LaunchedEffect(snapshot, enabled) {
             if (enabled)
                 for (item in snapshot.items.filter { it.kind == Kind.APK && it.id !in badges }) {
-                    val base =
-                        item.parts.firstOrNull { it.part.path.endsWith("/base.apk") }
-                            ?: item.parts.singleOrNull()
-                    badges[item.id] =
-                        withContext(Dispatchers.IO) {
-                            base?.let { runCatching { readApkBadge(it.file) }.getOrNull() }
-                        }
+                    badges[item.id] = withContext(Dispatchers.IO) { item.loadBadge() }
                 }
         }
 

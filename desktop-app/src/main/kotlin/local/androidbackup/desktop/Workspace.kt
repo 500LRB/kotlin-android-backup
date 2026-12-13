@@ -4,6 +4,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import local.androidbackup.adb.*
 import local.androidbackup.core.*
 import local.androidbackup.device.*
@@ -24,6 +26,7 @@ data class ScreenState(
     val selected: DeviceSession? = null, val info: Inspection? = null, val progress: ProbeProgress? = null,
     val consent: Boolean = false, val nonRoot: Boolean = prefs.attemptWithoutRoot, val notice: String? = null,
     val rebooting: Boolean = false,
+    val savedDevices: List<SavedDevice> = emptyList(),
     val wirelessBusy: Boolean = false, val wirelessMessage: String? = null, val services: List<String> = emptyList()
 )
 
@@ -36,6 +39,7 @@ internal fun ScreenState.canReboot(target: DeviceSession, mode: RebootMode): Boo
         inventory?.contains(target) == true && info?.let { it.target == target && mode.unavailableReason(it) == null } == true
 
 sealed interface Action {
+    data class ForgetDevice(val key: String) : Action
     data class Reboot(val target: DeviceSession, val mode: RebootMode) : Action
     data class Navigate(val page: Page) : Action
     data class Configure(val path: String) : Action
@@ -62,7 +66,8 @@ sealed interface Action {
 class Workspace(
     private val scope: CoroutineScope, prefs: Preferences, initialNotice: String?,
     private val locate: suspend (String) -> Installation, private val bridgeFor: (Installation) -> DeviceBridge,
-    private val save: suspend (Preferences) -> Unit, private val pollMs: Long = 4_000
+    private val save: suspend (Preferences) -> Unit, private val pollMs: Long = 4_000,
+    private val profiles: DeviceProfiles? = null,
 ) {
     private val mutable = MutableStateFlow(ScreenState(prefs, notice = initialNotice))
     val state = mutable.asStateFlow()
@@ -75,6 +80,8 @@ class Workspace(
     private val refresh = Channel<Unit>(Channel.CONFLATED)
     private val saves = Channel<Preferences>(Channel.CONFLATED)
 
+    private val profileLock = Mutex()
+
     init {
         scope.launch {
             for (value in saves) try { save(value) } catch (_: IOException) {
@@ -82,11 +89,32 @@ class Workspace(
             }
         }
         configure(prefs.adbPath)
+        if (profiles != null) scope.launch { updateProfiles {} }
+    }
+
+    private suspend fun updateProfiles(change: DeviceProfiles.() -> Unit) {
+        val store = profiles ?: return
+        profileLock.withLock {
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    store.change()
+                    store.list()
+                }
+                mutable.value = s.copy(savedDevices = saved)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                mutable.value = s.copy(notice = "Could not access saved device profiles.")
+            }
+        }
     }
 
     fun dispatch(action: Action, transferBusy: Boolean = false) {
         if (s.rebooting && action !is Action.Navigate && action != Action.Refresh) return
         when (action) {
+            is Action.ForgetDevice -> if (!transferBusy && s.savedDevices.any { it.key == action.key }) {
+                scope.launch { updateProfiles { remove(action.key) } }
+            }
             is Action.Reboot -> if (!transferBusy && s.canReboot(action.target, action.mode)) reboot(action)
             is Action.Navigate -> mutable.value = s.copy(page = action.page)
             is Action.Configure -> {
@@ -164,7 +192,7 @@ class Workspace(
         wireless?.cancel()
         bridge = null
         val stage = s.stage?.let { Stage.TOOLS }
-        mutable.value = ScreenState(s.prefs, page = stage?.page ?: s.page, stage = stage, notice = s.notice)
+        mutable.value = ScreenState(s.prefs, page = stage?.page ?: s.page, stage = stage, notice = s.notice, savedDevices = s.savedDevices)
         monitor = scope.launch {
             val installation = try { locate(path) } catch (failure: AdbFailure) {
                 mutable.value = if (s.stage == Stage.DEVICE)
@@ -208,6 +236,7 @@ class Workspace(
         inspection = scope.launch {
             try {
                 val info = client.inspect(target, consent, s.prefs.experimentalLegacy) { mutable.value = s.copy(progress = it) }
+                if (info.profileKey != null) updateProfiles { remember(info) }
                 val backupReady = info.canUseDirectoryWorkflows()
                 val next = setupDestination?.takeIf { backupReady }
                 setupDestination = null

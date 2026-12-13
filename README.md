@@ -36,11 +36,15 @@ In GitHub, open **Actions**, select a successful **Desktop packages** run and do
 
 To reboot an inspected device, open **Reboot device** on Overview, choose a mode and confirm the target. Available modes depend on the device. Select the device again after it reconnects.
 
-The app remembers theme, custom ADB path and the default **Attempt without root** preference. Pairing codes and device reports remain transient. The official Platform Tools installation retains its own authorization records.
+The app remembers theme, custom ADB path and the default **Attempt without root** preference. Pairing codes and full inspection reports remain transient. The official Platform Tools installation retains its own authorization records.
+
+### Saved device profiles
+
+After inspection, **Settings → Saved device profiles** shows last-known device summaries. The app remembers names and small icons locally when a stable Android ID and user are available. Each reconnect still requires authorized inspection. **Remove profile** deletes that summary and its saved previews. Existing backups and the active session are unchanged. Inspecting the device again can create a new profile.
 
 ## Create a directory backup
 
-Choose **New backup** on Overview or in the sidebar. Complete device inspection if prompted. Expand a category to select individual APKs, files or folders, or use its **Select all** checkbox. Search by package ID, path or loaded app name. **Load app details** reads the remaining apps in expanded categories. **Estimate selected sizes** fills in missing size information. Selecting a folder includes its eligible descendants. Hidden entries, cache folders and symbolic links are excluded.
+Choose **New backup** on Overview or in the sidebar. Complete device inspection if prompted. Expand a category to select individual APKs, files or folders, or use its **Select all** checkbox. Search by package ID, path or loaded app name. **Load app details** refreshes versions, sizes and matching cached previews in expanded categories. Only selecting an app can download its base APK for a missing preview (up to 16 MiB). **Estimate selected sizes** fills in missing size information. Selecting a folder includes its eligible descendants. Hidden entries, cache folders and symbolic links are excluded.
 
 Choose a writable destination and select **Review**. Check the source device, Android user, destination and selected apps or files. Expand an app to inspect its APK split names and sizes. **Confirm and back up** starts transfer and verification. The bottom bar shows overall and current-file progress, speed and file ETA when available, and offers cancellation even when you navigate away. The execution queue shows each selected app, file and folder, with expandable APK components and live status. Turn off **Follow active item** to browse independently. Open **Show diagnostic log** for timestamped phases, warnings and errors. The results retain the queue and show the committed snapshot location when available. To retry interrupted work, inspect the same profile, repeat the selection and choose the same destination. [Directory format and recovery](docs/BACKUP_FORMAT.md)
 
@@ -49,7 +53,7 @@ In **Settings**, **Allow large backups** raises the bounded folder listing and m
 ## Restore a directory backup
 
 1. Choose **Restore** from Overview or the sidebar and inspect the intended target device. Check its connection ID and Android user in the wizard.
-2. Open the snapshot folder containing `manifest.json`. Expand categories and select individual apps, public files and directories, or use **Select all** for a category. Search and sort the list, then choose **Check compatibility**. Each app includes its full APK set. Files go into the corresponding public folder of the target profile.
+2. Open the snapshot folder containing `manifest.json`. Expand categories and select individual apps, public files and directories, or use **Select all** for a category. Search and sort the list, then choose **Check compatibility**. Each app includes its full APK set. The restore list uses portable labels and icons when available, with APK parsing or generic artwork for older snapshots. Check package IDs before confirming. Files go into the corresponding public folder of the target profile.
 3. Review each decision and the required local staging space. Use **Choose staging directory** if the system temporary volume has insufficient space. An existing file can be skipped, replaced or saved alongside the original with a `.restored` suffix when that name is available. Installed apps default to **Skip**. Review identifies identical, newer, incompatible and differently signed packages.
 4. Choose **Confirm restore** to verify the staged payloads and write the selected items. The shared execution queue shows live status, diagnostics and verified or skipped items. Personal-file modification times are restored where supported. If the device disconnects or the operation stops, inspect the target and review again before continuing. A completed installation or file replacement persists after cancellation.
 

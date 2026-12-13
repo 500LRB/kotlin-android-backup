@@ -121,7 +121,9 @@ class BackupFlowTest {
         }
         ui.onNodeWithText("Confirm and back up").performClick()
         ui.waitUntil(10000) {
-            ui.onAllNodesWithText("Completed and verified").fetchSemanticsNodes().isNotEmpty()
+            ui.onAllNodesWithText(
+                if (java.io.File.separatorChar == '\\') "Completed with warnings" else "Completed and verified"
+            ).fetchSemanticsNodes().isNotEmpty()
         }
         val snapshot = tmp.root.listFiles()!!.single { it.name.startsWith("backup-") }
         Assert.assertArrayEquals(bytes, snapshot.resolve("item-0-0.bin").readBytes())
@@ -190,6 +192,11 @@ class BackupFlowTest {
             )
         openWizard(flow)
         ui.waitUntil(10000) {
+            ui.onAllNodesWithText("Version 1.0", substring = true).fetchSemanticsNodes().size == 2
+        }
+        Assert.assertEquals(0, previews.get())
+        ui.onNodeWithContentDescription("Select APK for example.fixture").performClick()
+        ui.waitUntil(10000) {
             ui.onAllNodesWithContentDescription("Field Notes app icon")
                 .fetchSemanticsNodes()
                 .isNotEmpty()
@@ -200,7 +207,6 @@ class BackupFlowTest {
         ui.onNodeWithText("ez.other").assertDoesNotExist()
         search.performTextClearance()
         ui.onNodeWithContentDescription("App data for example.fixture").assertIsNotEnabled()
-        ui.onNodeWithContentDescription("Select APK for example.fixture").performClick()
         val selectAll = ui.onNodeWithContentDescription("Select all User apps")
         selectAll.assert(
             SemanticsMatcher.expectValue(

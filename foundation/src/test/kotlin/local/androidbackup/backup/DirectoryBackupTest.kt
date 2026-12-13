@@ -117,7 +117,7 @@ class DirectoryBackupTest {
                 { empty },
             ) {}
         assertTrue(Files.readString(result.directory.resolve("manifest.json")).contains(folder.id))
-        assertTrue(result.warnings.isEmpty())
+        assertEquals(listOfNotNull(result.durabilityWarning), result.warnings)
     }
 
     @Test
@@ -234,7 +234,7 @@ class DirectoryBackupTest {
         assertTrue(runCatching { save(bytes) }.exceptionOrNull()?.message.orEmpty().contains("Source changed"))
         fileInfo = fileInfo.copy(modifiedSeconds = 123)
         val result = save(bytes)
-        assertEquals(2, result.warnings.size)
+        assertEquals(2, result.warnings.count { it != result.durabilityWarning })
         val manifest = Files.readString(result.directory.resolve("manifest.json"))
         assertTrue(manifest.contains("metadata-for-eligible-shared-files"))
         assertTrue(manifest.contains("Completed with warnings"))
@@ -243,5 +243,167 @@ class DirectoryBackupTest {
         assertTrue(runCatching { save(bytes, selected = fast.copy(fastBackup = false), unchecked = changed) }.isFailure)
         val missingTime = capture.copy(parts = listOf(part.copy(modifiedSeconds = null)))
         assertTrue(runCatching { save(bytes, selected = fast.copy(items = listOf(missingTime)), unchecked = changed) }.isFailure)
+    }
+
+    private inner class RecordingSync : StorageSync {
+        override var supportsDirectories = true
+        val calls = mutableListOf<String>()
+        var failAt: String? = null
+
+        fun record(step: String) {
+            calls += step
+            if (step == failAt) throw java.io.IOException(step)
+        }
+
+        override fun file(path: Path) {
+            val name = path.fileName.toString()
+            record(when {
+                name.startsWith("journal-") -> "journal " + Files.readString(path)
+                    .let { Json.parseToJsonElement(it).jsonObject.getValue("status").jsonPrimitive.content }
+                    .substringBefore(' ')
+                name.startsWith("transfer-") -> "new"
+                name == "manifest.json" -> "manifest"
+                name.endsWith(".png") -> "thumbnail"
+                path.parent.fileName.toString().startsWith(".publishing-") -> "copy"
+                else -> "reused"
+            })
+        }
+
+        override fun directory(path: Path) {
+            record(when {
+                path == root.toRealPath() -> "root ${committed()}"
+                path.fileName.toString().startsWith(".publishing-") -> "output"
+                else -> "cache ${committed()}"
+            })
+        }
+    }
+
+    private suspend fun save(sync: RecordingSync) =
+        DirectoryBackup(null, { Long.MAX_VALUE }, { _, _ -> throw UnsupportedOperationException() }, sync)
+            .write(root, plan, { _, file, _ -> Files.write(file, bytes) }, { item }, {}) {
+                if (it.phase == "Snapshot committed") sync.record("success")
+            }
+
+    @Test
+    fun forcesFilesAndBothParentsBeforeReportingCommit() = runBlocking {
+        val sync = RecordingSync()
+        save(sync)
+        assertEquals(listOf(
+            "root 0", "journal In", "cache 0", "new", "copy", "new", "copy", "manifest",
+            "output", "cache 0", "root 1", "cache 1", "journal Committed", "cache 1", "success",
+        ), sync.calls)
+    }
+
+    @Test
+    fun failedBarriersPreventCommitAndRetryForcesReusedFiles() = runBlocking {
+        val sync = RecordingSync()
+        for (point in listOf("journal In", "new", "copy", "manifest", "output", "reused")) {
+            sync.failAt = point
+            assertEquals(point, runCatching { save(sync) }.exceptionOrNull()?.message)
+            assertEquals(0, committed())
+            assertFalse("success" in sync.calls)
+        }
+        sync.calls.clear()
+        sync.failAt = null
+        save(sync)
+        assertEquals(2, sync.calls.count { it == "reused" })
+        assertFalse("new" in sync.calls)
+    }
+
+    @Test
+    fun failureAfterRenameKeepsPublishedBytesAndRecoveryFilesWithoutSuccess() = runBlocking {
+        for ((index, point) in listOf("root 1", "cache 2", "journal Committed").withIndex()) {
+            val sync = RecordingSync().apply { failAt = point }
+            val failure = runCatching { save(sync) }.exceptionOrNull()
+            assertTrue(failure?.message.orEmpty().contains("was published"))
+            assertFalse("success" in sync.calls)
+            assertEquals(index + 1, committed())
+            val cache = tmp.root.listFiles()!!.single { it.name.startsWith(".incomplete") }
+            assertTrue(cache.resolve("journal.json").readText().contains("unconfirmed"))
+            assertArrayEquals(bytes, cache.resolve("item-0-0.apk").readBytes())
+        }
+        for (snapshot in tmp.root.listFiles()!!.filter { it.name.startsWith("backup-") })
+            assertEquals(2, importDirectory(snapshot.toPath()).items.single().parts.size)
+    }
+
+    @Test
+    fun unavailableDirectorySyncIsReported() = runBlocking {
+        val saved = save(RecordingSync().apply { supportsDirectories = false })
+        assertTrue(saved.durabilityWarning in saved.warnings)
+        assertTrue(Files.readString(saved.directory.resolve("manifest.json")).contains("Power-loss"))
+    }
+
+    private fun thumbnail(width: Int = 32): ByteArray {
+        val image = java.awt.image.BufferedImage(width, 32, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        return java.io.ByteArrayOutputStream().use {
+            javax.imageio.ImageIO.write(image, "png", it)
+            it.toByteArray()
+        }
+    }
+
+    @Test
+    fun thumbnailsAreForcedBeforePublicationAndRetryDoesNotDependOnThePreview() = runBlocking {
+        val sync = RecordingSync().apply { failAt = "thumbnail" }
+        var label = "First"
+        val writer = DirectoryBackup(null, { Long.MAX_VALUE }, { _, _ -> throw UnsupportedOperationException() },
+            sync, previews = { _, _ -> AppPreview(label, thumbnail()) })
+        val failed = runCatching {
+            writer.write(root, plan, { _, file, _ -> Files.write(file, bytes) }, { item }, {})
+        }
+        assertEquals("thumbnail", failed.exceptionOrNull()?.message)
+        assertEquals(0, committed())
+        label = "Retry"
+        sync.failAt = null
+        val saved = writer.write(root, plan, { _, _, _ -> error("Unexpected transfer") }, { item }, {})
+        assertTrue(sync.calls.lastIndexOf("thumbnail") < sync.calls.indexOf("manifest"))
+        val preview = importDirectory(saved.directory).items.single().preview
+        assertEquals(label, preview?.label)
+        assertArrayEquals(thumbnail(), preview?.png)
+    }
+
+    @Test
+    fun importRejectsUnboundedInvalidAndDamagedPreviews() = runBlocking {
+        val png = thumbnail()
+        val directory = DirectoryBackup(previews = { _, _ -> AppPreview("Notes", png) })
+            .write(root, plan, { _, file, _ -> Files.write(file, bytes) }, { item }, {}).directory
+        val manifest = directory.resolve("manifest.json")
+        val original = Files.readString(manifest)
+        val icon = directory.resolve("icon-0.png")
+        for (changed in listOf(
+            original.replace("icon-0.png", "../outside.png"),
+            original.replace("Notes", "n".repeat(161)),
+            original.replace("Notes", "one\\ntwo"),
+            original.replace("\"size\":${png.size}", "\"size\":16385"),
+        )) {
+            assertNotEquals(original, changed)
+            Files.writeString(manifest, changed)
+            assertTrue(runCatching { importDirectory(directory) }.isFailure)
+        }
+        Files.writeString(manifest, original)
+        Files.write(icon, ByteArray(png.size))
+        assertTrue(runCatching { importDirectory(directory) }.isFailure)
+        Files.delete(icon)
+        assertTrue(runCatching { importDirectory(directory) }.isFailure)
+        if (java.io.File.separatorChar == '/') {
+            Files.createSymbolicLink(icon, Files.write(root.resolve("outside.png"), png))
+            assertTrue(runCatching { importDirectory(directory) }.isFailure)
+        }
+        assertThrows(IllegalArgumentException::class.java) { AppPreview(null, thumbnail(49)) }
+        assertThrows(IllegalArgumentException::class.java) { AppPreview(null, ByteArray(16385)) }
+        Unit
+    }
+
+    @Test
+    fun optionalLabelsAndLegacyManifestsKeepTheOriginalApkIdentity() = runBlocking {
+        for (label in listOf(null, "A different name")) {
+            val result = DirectoryBackup(previews = { _, _ -> label?.let { AppPreview(it, null) } })
+                .write(root, plan, { _, file, _ -> Files.write(file, bytes) }, { item }, {})
+            val app = importDirectory(result.directory).items.single()
+            assertEquals(item.choice.id, app.id)
+            assertEquals(label, app.preview?.label)
+            assertNull(app.preview?.png)
+            assertFalse(Files.exists(result.directory.resolve("icon-0.png")))
+            assertEquals(item.parts, app.parts.map { it.part })
+        }
     }
 }

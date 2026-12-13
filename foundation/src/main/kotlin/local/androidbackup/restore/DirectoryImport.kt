@@ -5,6 +5,9 @@ import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
+import local.androidbackup.backup.AppPreview
+import local.androidbackup.backup.MAX_THUMBNAILS
+import local.androidbackup.backup.readPreview
 import local.androidbackup.backup.MAX_MANIFEST_BYTES
 import local.androidbackup.backup.Part
 import local.androidbackup.backup.verified
@@ -26,6 +29,7 @@ data class RestoreItem(
     val splits: Set<String>? = null,
     val category: String = "",
     val versionName: String? = null,
+    val preview: AppPreview? = null,
 )
 
 data class Snapshot(val id: UUID, val sourceUser: Int, val items: List<RestoreItem>)
@@ -89,6 +93,7 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
         Instant.parse(json.string("createdAt"))
         val user = json.string("user").toInt().also { require(it >= 0) }
         val signatures = json.getValue("signerCertificateSha256").jsonObject
+        var thumbnailBudget = MAX_THUMBNAILS
         val entries = mutableListOf<RestoreItem>()
         val seen = mutableSetOf<String>()
         fun add(item: RestoreItem) {
@@ -100,6 +105,7 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
             val category = item.string("category")
             val app = category in setOf("User apps", "System apps")
             val source = item.string("source")
+            require(app || "preview" !in item)
             require(item.string("privateData") == "not selected")
             fun relative(path: String): String {
                 val prefix = "/storage/emulated/$user/"
@@ -170,6 +176,12 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
                         splits?.toSet(),
                         category,
                         item.optional("versionName"),
+                        item["preview"]?.let {
+                            val preview = readPreview(root, i, it.jsonObject)
+                            thumbnailBudget -= preview.png?.size ?: 0
+                            require(thumbnailBudget >= 0) { "Too many thumbnail bytes." }
+                            preview
+                        },
                     )
                 )
             } else
