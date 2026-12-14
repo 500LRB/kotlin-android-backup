@@ -1,5 +1,9 @@
 # Implementation status
 
+## 2026-12-14 · Device validation (#32, partial)
+
+The opt-in API 22 emulator test exercised inspection, directory backup, import and a Keep both restore over local ADB on Debian 13. Independent pulls confirmed both files. APK restore was blocked at signature verification. See [validation records and reproduction steps](COMPATIBILITY.md#android-validation-records-32). No designated phone or authorized hardware results were available. The real-device checklist item remains open.
+
 ## 2026-12-14 · Experimental legacy operations (#29)
 
 Older builds can report the active user through the accessibility service, expose a single-owner primary mount and use toolbox commands for file enumeration, sizes and no-overwrite moves. Restore can verify staged and final content with independent host SHA-256 readback. Scoped package queries can recover a confirmed single APK. Installation checks the specific command for profile support. See [legacy limits](COMPATIBILITY.md#experimental-legacy-android). Hardware validation remains outstanding.

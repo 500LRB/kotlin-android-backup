@@ -3,14 +3,29 @@
 | Environment | Evidence |
 | --- | --- |
 | Debian 13 x86-64, Temurin 21.0.13, X11 | Gradle 9.9.3 build and JVM tests passed. The executable fat JAR and application extracted from the amd64 DEB both opened their windows on a virtual display. |
-| Android Platform Tools 37.0.3 for Linux | Validated ADB 1.0.41 and the revision. The real server started and returned an empty device list. |
-| Windows 10/11 x86-64 | Targeted. The Windows x64 Skiko runtime JAR resolved on Linux. The CI job is configured to build, test and upload the MSI and executable fat JAR. Windows execution and MSI packaging await a hosted runner. |
+| Android Platform Tools 37.0.3 for Linux | Validated ADB 1.0.41 and the revision. Used with the API 22 emulator below. |
+| Windows 10/11 x86-64 | Targeted. Hosted Linux and Windows x64 [builds and tests](https://github.com/500LRB/kotlin-android-backup/actions/runs/49167802017) and [packaging](https://github.com/500LRB/kotlin-android-backup/actions/runs/49194356310) passed for PR #34 and its merge. No Windows desktop or phone interaction was validated. |
 | Other desktop distributions and CPU architectures | No test results in this session. |
-| Android API 23 through current | Product target. Device behavior in this session was exercised with synthetic fixtures. No physical phone or emulator was attached. |
+| Android API 23 through current | Product target. Synthetic fixtures only for this range. The API 22 test below is outside the normal support range. |
 
-The managed installer was exercised with Google’s stable 37.0.3 Linux and Windows ZIPs. Both matched the stable repository checksums and extracted on Linux. Only Linux ADB was executed (version query). The download used curl. The complete in-app HTTPS flow and Windows runtime remain untested. To repeat the archive test, set ANDROID_BACKUP_TOOLS_FIXTURES to a folder containing both official ZIPs with their original names and rerun the tests.
+The managed installer was exercised with Google’s stable 37.0.3 Linux and Windows ZIPs. Both matched the stable repository checksums and extracted on Linux. Only the Linux ADB executable was exercised locally. The download used curl. The complete in-app HTTPS flow and Windows runtime remain untested. To repeat the archive test, set ANDROID_BACKUP_TOOLS_FIXTURES to a folder containing both official ZIPs with their original names and rerun the tests.
 
-No reproducible device, Android version and operation results were available for the Pixel, Samsung or Windows examples in #32. Record the host and Android versions, device, transport, exercised operations and outcomes when designated tests are available.
+## Android validation records (#32)
+
+**Physical devices.** No authorized hardware results were available as of 2026-12-14. This checklist item remains open. For each designated phone record the model, Android version, host OS, connection method, operations and observed outcomes. Omit serials, network addresses and personal data.
+
+**Emulator only, 2026-12-14.** Android SDK built for x86, default system image revision 6, Android 5.1.1 (API 22, LMY48X), Android Emulator 37.3.10 using software CPU emulation and a 128 MiB virtual SD card. Debian 13 x86-64 host with Platform Tools 37.0.3 over the local ADB emulator transport. The userdebug image supplied an already privileged ADB shell. No privilege change was requested.
+
+| Operation | Observed result |
+| --- | --- |
+| Inspection and inventory | Confirmed current user 0, the mounted primary volume, Documents and the system Settings package. The first boot without a virtual card reported the volume as removed. |
+| Directory backup and import | Captured an 8,192-byte synthetic binary with spaces, an apostrophe and a dollar sign in its name, plus the Settings APK. Host SHA-256 readback worked without device SHA-256. Import recovered the original file bytes. |
+| APK restore review | The Settings APK signature could not be verified. Review allowed only Skip. No package was installed. |
+| File restore | Changed the synthetic file after capture and chose Keep both. Staged and final readbacks verified. Independent ADB pulls confirmed the changed file was intact and the restored copy matched all 8,192 original bytes. A separate toolbox move probe refused to overwrite an existing file on EOF. |
+
+This exercised the foundation backend. Desktop UI interaction, non-root shells, physical USB and SD cards, wireless pairing and TCP/IP, OEM variants and Android 6+ hardware remain untested here.
+
+To repeat, use a disposable instance of this image with a mounted virtual card, a Documents folder and current Platform Tools on PATH. Set `ANDROID_BACKUP_DISPOSABLE_API22` to its exact `emulator-<port>` identifier and run `./gradlew :foundation:test --tests '*LegacyAvdTest' --rerun`. The test writes only synthetic test data under Documents, leaving the generated pair on the virtual card. It skips without explicit selection. Discard the test image after use.
 
 ## Feature coverage
 
@@ -28,7 +43,7 @@ The first hardware validation should cover authorized and unauthorized USB devic
 
 ## Backup limits
 
-The standard backup path requires profile-scoped package-manager queries and shell utilities including realpath, stat, find with NUL-delimited output and sha256sum. Support varies by device. Public sources are DCIM, Pictures, Movies, Music, Download and Documents under the inspected user's emulated storage. Failed or oversized listings stop the query. The same six folders are available on removable volumes when dumpsys mount identifies a mounted PUBLIC volume, confirmed mount user, matching UUID and path. Adopted private storage, ambiguous mounts and protected files are excluded. Only synthetic mount output has been tested. Tests cover the desktop UI, synthetic device responses and real temporary files on Linux. Physical devices, Windows execution, power loss and network-mounted destinations await validation.
+The standard backup path requires profile-scoped package-manager queries and shell utilities including realpath, stat, find with NUL-delimited output and sha256sum. Support varies by device. Public sources are DCIM, Pictures, Movies, Music, Download and Documents under the inspected user's emulated storage. Failed or oversized listings stop the query. The same six folders are available on removable volumes when dumpsys mount identifies a mounted PUBLIC volume, confirmed mount user, matching UUID and path. Adopted private storage, ambiguous mounts and protected files are excluded. The removable PUBLIC volume parser has only been tested with synthetic output. The virtual card above was primary storage. Tests cover the desktop UI, synthetic device responses and real temporary files on Linux. Physical devices, Windows device interaction, power loss and network-mounted destinations await validation.
 
 Directory restore requires ordinary authorized ADB, the inspected current profile, and package-manager or public-storage access for the selected items. Fixture tests on Linux cover cross-profile file mapping, signed split installation, empty folders and SHA-256 readback. Physical-device installation, OEM storage behavior and Windows restore execution await validation.
 
