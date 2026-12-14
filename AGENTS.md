@@ -166,6 +166,8 @@ Suggested paths may be adapted to repository conventions. Do not write documenta
 
 Open a pull request when repository changes are ready for review and include its link in the completion summary. If the work already has a pull request, update that branch and link the existing request.
 
+For every fully resolved GitHub issue, include an explicit closing keyword and issue number in the pull request description (for example, `Closes #123`). List each resolved issue separately so GitHub closes it automatically when the pull request is merged into the default branch. For partially resolved or unresolved issues, use a non-closing reference and document the remaining work.
+
 At the end of a work session, give a concise, evidence-based summary of:
 
 - What was implemented and which milestone/acceptance criteria it addresses.
