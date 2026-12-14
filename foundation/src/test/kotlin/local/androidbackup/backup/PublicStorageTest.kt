@@ -76,4 +76,87 @@ class PublicStorageTest {
         Files.writeString(manifest, Files.readString(manifest).replace("ABCD-1234", ".."))
         assertTrue(runCatching { importDirectory(saved.directory) }.isFailure)
     }
+
+    private inner class VolumeRunner : CommandRunner {
+        var calls = 0
+        var sessions = 0
+        var mounts = 0
+        var streams = 0
+        var fail = false
+        var report = dump
+        var now = 0L
+        val source = BackupSource(DeviceSession("p", 4), 10, Installation(Path.of("adb"), "1", null), this)
+        val copy = source.batchCopier { now }
+        val card = Part("$folder/photo", 0, "a".repeat(64))
+        val output = temp.root.toPath().resolve("unused")
+
+        override suspend fun execute(request: Command): Reply {
+            calls++
+            val args = request.args
+            if ("devices" !in args) assertEquals(listOf("-t", "4"), args.take(2))
+            val out = when {
+                "devices" in args -> { sessions++; "List of devices attached\np device transport_id:4" }
+                "get-serialno" in args -> "p"
+                "get-current-user" in args -> "10"
+                "mount" in args -> { mounts++; report }
+                "exec-out" in args -> {
+                    streams++
+                    if (fail) return Reply(1, "", "read failed")
+                    ""
+                }
+                else -> error("Unexpected command")
+            }
+            return Reply(0, out, "")
+        }
+    }
+
+    @Test fun cardMountIsQueriedOncePerBatch() = runBlocking {
+        with(VolumeRunner()) {
+            repeat(320) { copy(card.copy(path = "$folder/photo$it"), output) {} }
+            assertEquals(320, streams)
+            assertEquals(10, sessions)
+            assertEquals("Total commands: $calls", 10, mounts)
+            assertEquals(360, calls)
+        }
+    }
+
+    @Test fun mixedTransfersCheckMembershipAndExpireWithSession() = runBlocking {
+        with(VolumeRunner()) {
+            val primary = card.copy(path = "/storage/emulated/10/Documents/photo")
+            copy(primary, output) {}
+            assertEquals(0, mounts)
+            now = 1_999_999_999L
+            copy(card, output) {}
+            now++
+            report = dump.replace("mountUserId=10", "mountUserId=0")
+            assertTrue(runCatching { copy(card, output) {} }.isFailure)
+            assertEquals(2, streams)
+            assertEquals(2, mounts)
+            report = dump
+            copy(card, output) {}
+            val other = card.copy(path = "/storage/ABCD-0000/Documents/photo")
+            assertTrue(runCatching { copy(other, output) {} }.isFailure)
+            assertEquals(3, mounts)
+            assertEquals(3, streams)
+        }
+    }
+
+    @Test fun transferFailureAndNewCopierCannotReusePriorMounts() = runBlocking {
+        with(VolumeRunner()) {
+            copy(card, output) {}
+            fail = true
+            assertTrue(runCatching { copy(card, output) {} }.exceptionOrNull() is AdbFailure)
+            fail = false
+            report = ""
+            assertTrue(runCatching { copy(card, output) {} }.isFailure)
+            assertEquals(2, sessions)
+            assertEquals(2, mounts)
+            report = dump
+            copy(card, output) {}
+            assertEquals(3, mounts)
+            source.batchCopier { now }(card, output) {}
+            source.copy(card, output) {}
+            assertEquals(5, mounts)
+        }
+    }
 }

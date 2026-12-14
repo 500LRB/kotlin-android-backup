@@ -383,24 +383,28 @@ class BackupSource(
     /** One sequential copier per execution. Never carry validation across plans or retries. */
     fun batchCopier(): suspend (Part, Path, (Long) -> Unit) -> Unit = batchCopier(System::nanoTime)
 
+    private class TransferBatch(val checkedAt: Long) {
+        var remaining = 32
+        var mounted: Set<String>? = null
+    }
+
     internal fun batchCopier(clock: () -> Long): suspend (Part, Path, (Long) -> Unit) -> Unit {
-        var remaining = 0
-        var checkedAt = 0L
+        var batch: TransferBatch? = null
         return { part, file, progress ->
             if (experimentalLegacyProfile) copy(part, file, progress)
             else {
-                if (remaining == 0 || clock() - checkedAt >= 2_000_000_000L) {
+                // Only retain a window after a successful transfer. A failed validation,
+                // mount lookup or stream (including cancellation) always drops both checks.
+                val previous = batch
+                batch = null
+                val current = if (previous == null || previous.remaining == 0 ||
+                    clock() - previous.checkedAt >= 2_000_000_000L) {
                     validate()
-                    checkedAt = clock()
-                    remaining = 32
-                }
-                try {
-                    transfer(part.path, part.size, file, validated = true, progress = progress)
-                    remaining--
-                } catch (failure: Exception) {
-                    remaining = 0
-                    throw failure
-                }
+                    TransferBatch(clock())
+                } else previous
+                transfer(part.path, part.size, file, batch = current, progress = progress)
+                current.remaining--
+                batch = current
             }
         }
     }
@@ -416,13 +420,15 @@ class BackupSource(
         size: Long,
         file: Path,
         timeoutMs: Long = 900_000,
-        validated: Boolean = false,
+        batch: TransferBatch? = null,
         progress: (Long) -> Unit,
     ) {
         require(safePath(path) && size >= 0)
-        if (!validated) validate()
+        if (batch == null) validate()
         if (path.startsWith("/storage/") && !path.startsWith("$root/")) {
-            require(removableVolume(path) in volumes()) { "Volume is no longer mounted for this profile." }
+            val volume = removableVolume(path)
+            val mounted = batch?.mounted ?: volumes().also { batch?.mounted = it }
+            require(volume in mounted) { "Volume is no longer mounted for this profile." }
         }
         if (experimentalLegacyProfile) {
             require(canonical(quote(path)) == path) { "Unsafe legacy transfer path." }
