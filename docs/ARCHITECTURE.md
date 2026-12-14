@@ -29,7 +29,7 @@ For multiple files on the standard ADB path, bounded shell batches check canonic
 
 The selector refreshes inventory, versions and sizes without downloading APKs. It looks up previously cached apps even off screen. Only selected apps can request a temporary base APK for presentation, capped at 16 MiB. Review and snapshot creation check the cached base digest against the reviewed APK hash. Missing previews can be collected from the verified local base APK up to 128 MiB, with the same manifest, resource and image limits. Unsupported resources retain generic fallbacks.
 
-`ApkPreviews` shares results between selection, review, the optional local profile and the snapshot writer. Profile records in the configuration directory’s `profiles` subdirectory are atomically replaceable, disposable files. Each source key covers the device and Android user, package, category, version code and every component path, size and modification time. Missing version or timestamps disable persistent preview reuse. The importer has no dependency on these records.
+`ApkPreviews` shares results between selection, review, the optional local profile and the snapshot writer. Profile records in the configuration directory’s `profiles` subdirectory are atomically replaceable, disposable files. The session key includes package, category, version, paths, sizes and timestamps. Shared hints require a saved profile and version, and use the package ID, version, host and reported device locale, component filenames and sizes. Timestamps and installation directories may differ between devices. Selection compares a fresh device digest before accepting a shared hint. A matching old profile record migrates on lookup. The importer has no dependency on these records.
 
 ## Directory restore
 
@@ -38,3 +38,7 @@ The desktop restore wizard retains the selection, staging location, reviewed dec
 ## Execution presentation
 
 The two engines emit structured item milestones alongside their existing overall progress callbacks. The desktop reduces these milestones into per-item and per-component state and a bounded diagnostic log. Queued labels describe the reviewed selection. Verified labels come from a published backup or verified target readback. Backup component status separately records verified staging and reuse. The queue and log are local to the current execution and retain their results through the results screen.
+
+## Recovery and result export
+
+A directory scan reads bounded journal summaries only on request. The backup workflow reconstructs the selection and compares the freshly inspected plan with the original staging key. Confirmation still goes through the ordinary locked writer and its verified-reuse path. The execution queue maps final states to typed report rows, leaving identifiers and raw diagnostic text outside the exporter.

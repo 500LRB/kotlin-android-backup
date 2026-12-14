@@ -30,6 +30,8 @@ class AppPreviewsTest {
                 request.args == listOf("devices", "-l") -> "List of devices attached\nfixture device transport_id:7"
                 "get-serialno" in request.args -> session.serial
                 "get-current-user" in request.args -> "0"
+                "realpath" in request.args -> base.path
+                "sha256sum" in request.args -> digest(bytes)
                 "exec-out" in request.args -> {
                     assertEquals(base.path, request.args.last())
                     downloads++
@@ -58,17 +60,43 @@ class AppPreviewsTest {
         assertEquals("Field Notes", reconnect.load(app, "12", listOf(base), selected = true)?.name)
         assertNull(reconnect.load(app.copy(id = "other"), "12", listOf(base), false))
         assertNull(reconnect.load(app, "13", listOf(base), false))
-        assertNull(reconnect.load(app, "12", listOf(base.copy(modifiedSeconds = 456)), false))
-        assertNull(reconnect.load(app, "12", listOf(base.copy(path = "/other/base.apk")), false))
+        assertTrue(reconnect.load(app, "12", listOf(base.copy(modifiedSeconds = 456)), false)!!.provisional)
+        assertNull(reconnect.load(app, "12", listOf(base.copy(path = "/other/variant.apk")), false))
         val other = "b".repeat(64)
         store.remember(info.copy(profileKey = other))
-        assertNull(ApkPreviews(source, store, other).load(app, "12", listOf(base), false))
+        val second = ApkPreviews(source, store, other)
+        assertEquals(listOf(app), second.candidates(listOf(app)))
+        assertTrue(second.load(app, "12", listOf(base), false)!!.provisional)
+        assertFalse(second.load(app, "12", listOf(base), true)!!.provisional)
+        assertNull(ApkPreviews(source, store, other, "fr").load(app, "12", listOf(base), false))
+        assertNull(second.load(app, "12", listOf(base, base.copy(path = "/variant/split.apk")), false))
         assertEquals(1, downloads)
         assertNotNull(reconnect.load(app, "13", listOf(base), true))
         assertEquals(2, downloads)
         store.remove(key)
         assertEquals(other, store.list().single().key)
+        assertNotNull(ApkPreviews(source, store, other).load(app, "13", listOf(base), false))
+        store.clearPreviews()
+        assertEquals(other, store.list().single().key)
+        assertNull(ApkPreviews(source, store, other).load(app, "13", listOf(base), false))
         assertNull(ApkPreviews(source, store, key).load(app, "13", listOf(base), false))
+    }
+
+    @Test
+    fun migratedHintWithDifferentHashCannotEnterASnapshotOrAvoidRefresh() = runBlocking {
+        store.remember(info)
+        val id = digest(app.id.encodeToByteArray())
+        val fingerprint = digest(listOf(key, app.id, app.category, "12", base.path, base.size, 123)
+            .joinToString("\n", postfix = "\n").encodeToByteArray())
+        val old = tmp.root.resolve("profiles/$key-$id.app")
+        old.writeText("source=$fingerprint\nsha256=${"0".repeat(64)}\nlabel=Other variant\n")
+        val previews = ApkPreviews(source, store, key)
+        assertEquals("Other variant", previews.load(app, "12", listOf(base), false)?.name)
+        assertFalse(old.exists())
+        assertNull(previews.reviewed(item))
+        assertEquals("Field Notes", previews.load(app, "12", listOf(base), true)?.name)
+        assertEquals(1, downloads)
+        assertEquals("Field Notes", previews.fromCapture(item, null)?.label)
     }
 
     @Test
@@ -115,7 +143,7 @@ class AppPreviewsTest {
     fun unreadableCacheAndUnsupportedApksDoNotPreventBackup() = runBlocking {
         store.remember(info)
         ApkPreviews(source, store, key).load(app, "12", listOf(base), true)
-        val cache = tmp.root.resolve("profiles").listFiles()!!.single { it.extension == "app" }
+        val cache = tmp.root.resolve("profiles").listFiles()!!.single { it.extension == "preview" }
         cache.writeBytes(ByteArray(32769))
         val previews = ApkPreviews(source, store, key)
         assertNull(previews.load(app, "12", listOf(base), false))

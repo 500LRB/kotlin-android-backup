@@ -1,6 +1,8 @@
 package local.androidbackup.backup
 
 import java.nio.file.Path
+import java.nio.file.Files
+import local.androidbackup.device.legacyStorageRoots
 import local.androidbackup.adb.*
 import local.androidbackup.core.DeviceSession
 import local.androidbackup.device.readCurrentUser
@@ -50,6 +52,9 @@ class BackupSource(
     private val runner: CommandRunner,
     private val experimentalLegacyProfile: Boolean = false,
     private val allowLargeBackups: Boolean = false,
+    private val api: Int? = null,
+    legacyRoot: String? = null,
+    val exclusions: Exclusions = Exclusions(emptyList()),
 ) {
     init {
         require(user >= 0)
@@ -67,8 +72,23 @@ class BackupSource(
             runner.execute(Command(installation.path, prefix + "shell" + args))
         }
 
-    private val root = "/storage/emulated/$user"
-    val folders = listOf("DCIM", "Pictures", "Movies", "Music", "Download", "Documents")
+    // Never remove --user on multi-user Android, even if a vendor pm rejects it.
+    private val ownerOnly = experimentalLegacyProfile && api in 8..16 && user == 0
+    internal val userArguments = if (ownerOnly) emptyList() else listOf("--user", user.toString())
+    internal val root = legacyRoot?.takeIf { ownerOnly && it in legacyStorageRoots }
+        ?: "/storage/emulated/$user"
+    val folders = publicFolders
+
+    private suspend fun volumes(): Set<String> {
+        val mounted = mountedVolumes(shell("dumpsys", "mount"), user)
+        require(mounted.isNotEmpty()) { "No mounted public volume confirmed for Android user $user." }
+        return mounted
+    }
+
+    private fun excluded(path: String) = exclusions.excludes(
+        if (path.startsWith("$root/")) path.removePrefix("$root/")
+        else path.removePrefix("/storage/").substringAfter('/')
+    )
 
     suspend fun validate() {
         if (
@@ -83,9 +103,26 @@ class BackupSource(
 
     suspend fun inventory(category: String): List<Choice> {
         validate()
+        if (category == REMOVABLE) {
+            val choices = mutableListOf<Choice>()
+            for (uuid in volumes()) {
+                val volume = "/storage/$uuid"
+                require(canonical(quote(volume)) == volume) { "Unsafe removable storage mount." }
+                for (folder in folders) {
+                    val dir = "$volume/$folder"
+                    if (excluded(dir)) continue
+                    val exists = shell("if [ -d ${quote(dir)} ]; then echo dir; else echo missing; fi")
+                    require(exists in setOf("dir", "missing")) { "Unknown removable directory state." }
+                    if (exists == "dir") choices += sharedEntries(dir, category).choices
+                    require(choices.size <= 200_000) { "Removable storage listing exceeds 200,000 entries." }
+                }
+            }
+            validate()
+            return choices
+        }
         if (category in folders) {
             val dir = "$root/$category"
-            return sharedEntries(dir, category).choices
+            return if (excluded(dir)) emptyList() else sharedEntries(dir, category).choices
         }
         val flag =
             when (category) {
@@ -93,7 +130,7 @@ class BackupSource(
                 "System apps" -> "-s"
                 else -> error("Unknown category")
             }
-        return shell("pm", "list", "packages", flag, "--user", user.toString())
+        return shell("pm", "list", "packages", flag, *userArguments.toTypedArray())
             .lineSequence()
             .filter(String::isNotBlank)
             .map {
@@ -131,6 +168,7 @@ class BackupSource(
                     skipped++
                     continue
                 }
+                if (excluded(path)) continue
                 entries += Choice(path, category, kind == "d")
                 require(entries.size <= 200_000) { "File listing exceeds 200,000 entries. Select a smaller folder." }
             }
@@ -147,14 +185,19 @@ class BackupSource(
         var abi: String? = null
         var directories = emptyList<String>()
         var skipped = 0
-        if (item.category in folders) {
-            require(
+        if (item.category in folders || item.category == REMOVABLE) {
+            if (item.category == REMOVABLE) {
+                val volume = removableVolume(item.id)
+                require(volume in volumes()) { "Selected volume is no longer mounted for this user." }
+                require(item.directory || item.id.removePrefix("/storage/$volume/").contains('/'))
+            } else require(
                 item.id == "$root/${item.category}" || item.id.startsWith("$root/${item.category}/")
             )
             require(
                 item.id.split('/').none { it.startsWith('.') || it.equals("cache", true) } &&
                     safePath(item.id)
             )
+            require(!excluded(item.id)) { "Selected item is excluded by the current patterns." }
             if (item.directory) {
                 val entries = sharedEntries(item.id, item.category)
                 skipped = entries.skippedUnsafePaths
@@ -163,8 +206,9 @@ class BackupSource(
                 paths = entries.choices.filterNot { it.directory }.map { it.id }
             } else paths = listOf(item.id)
         } else {
+            require(item.category in setOf("User apps", "System apps"))
             checkPackage(item.id)
-            val output = shell("pm", "path", "--user", user.toString(), item.id)
+            val output = shell("pm", "path", *userArguments.toTypedArray(), item.id)
             paths =
                 output.lines().map {
                     require(it.startsWith("package:") && it.endsWith(".apk")) {
@@ -173,6 +217,8 @@ class BackupSource(
                     it.removePrefix("package:")
                 }
             require(paths.distinct().size == paths.size && paths.isNotEmpty())
+            if (experimentalLegacyProfile && api in 8..20)
+                require(paths.size == 1) { "Unexpected split APKs on a pre-Lollipop device." }
             val codeRoots =
                 listOf(
                     "/data/app/",
@@ -216,8 +262,17 @@ class BackupSource(
                 val q = quote(path)
                 if (canonical(q) != path)
                     throw AdbFailure("Source is a link or cannot be resolved: $path")
-                shell("test", "-f", q)
-                shell("stat", "-c", "'%s %Y'", q)
+                if (experimentalLegacyProfile) {
+                    require(shell("[ -f $q ] && echo regular") == "regular") { "Cannot verify regular file." }
+                    val stat = runner.execute(Command(installation.path, prefix + listOf("shell", "stat", "-c", "'%s %Y'", q)))
+                    if (stat.exit == 0 && stat.out.trim().matches(Regex("[0-9]+ -?[0-9]+"))) stat.out.trim()
+                    else shell("wc", "-c", "<", q).trim().also {
+                        require(it.toLongOrNull() != null) { "Neither stat nor wc could verify file size." }
+                    }
+                } else {
+                    shell("test", "-f", q)
+                    shell("stat", "-c", "'%s %Y'", q)
+                }
             }
             batch.zip(stats) { path, line ->
                 val stat = line.split(' ')
@@ -236,7 +291,7 @@ class BackupSource(
             if (batch.size > 1 && !experimentalLegacyProfile && batch.all { it.size <= 16L * 1024 * 1024 }) {
                 batch.zip(readBatch(batch.map { it.path }, "sha256sum < \"\$p\"", 600_000), ::part)
             } else batch.map { file ->
-                part(file, host(prefix + listOf("shell", "sha256sum", "<", quote(file.path)), 600_000))
+                part(file, sourceDigest(file.path, file.size))
             }
         }
         validate()
@@ -250,6 +305,52 @@ class BackupSource(
             info.directories,
             info.skippedUnsafePaths,
         )
+    }
+
+    /** A hint must not trigger a host readback of the APK just to check a cache hit. */
+    suspend fun previewDigest(file: FileInfo): String? {
+        validate()
+        require(safePath(file.path))
+        val path = quote(file.path)
+        if (canonical(path) != file.path) return null
+        val reply = runner.execute(Command(installation.path, prefix + listOf("shell", "sha256sum", "<", path), timeoutMs = 30_000))
+        return reply.out.trim().substringBefore(' ').takeIf { reply.exit == 0 && it.matches(Regex("[0-9a-f]{64}")) }
+    }
+
+    internal suspend fun sourceDigest(path: String, size: Long? = null): String {
+        require(safePath(path))
+        val command = prefix + listOf("shell", "sha256sum", "<", quote(path))
+        if (!experimentalLegacyProfile) return host(command, 600_000).substringBefore(' ')
+        val reply = runner.execute(Command(installation.path, command, timeoutMs = 600_000))
+        val hash = reply.out.trim().substringBefore(' ')
+        if (reply.exit == 0 && hash.matches(Regex("[0-9a-f]{64}"))) return hash
+
+        // A separate, size-bounded read replaces the missing device digest. Never
+        // derive the expected hash from the staged backup or the push source.
+        validate()
+        require(canonical(quote(path)) == path) { "Unsafe legacy readback path." }
+        val length = size ?: shell("wc", "-c", "<", quote(path)).toLongOrNull()
+        require(length != null && length in 0..268435456) { "Legacy SHA-256 readback needs a known size up to 256 MiB." }
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val temp = Files.createTempFile("legacy-readback-", ".tmp")
+            try {
+                transfer(path, length, temp) {}
+                require(Files.size(temp) == length) { "Incomplete legacy readback." }
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                Files.newInputStream(temp).use { input ->
+                    val buffer = ByteArray(65536)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        digest.update(buffer, 0, count)
+                    }
+                }
+                validate()
+                java.util.HexFormat.of().formatHex(digest.digest())
+            } finally {
+                Files.deleteIfExists(temp)
+            }
+        }
     }
 
     private fun part(file: FileInfo, output: String): Part {
@@ -279,6 +380,31 @@ class BackupSource(
     private fun safePath(path: String) = path.length <= 4096 && path.startsWith('/') &&
         path.none(Char::isISOControl) && path.drop(1).split('/').none { it.isEmpty() || it == "." || it == ".." }
 
+    /** One sequential copier per execution. Never carry validation across plans or retries. */
+    fun batchCopier(): suspend (Part, Path, (Long) -> Unit) -> Unit = batchCopier(System::nanoTime)
+
+    internal fun batchCopier(clock: () -> Long): suspend (Part, Path, (Long) -> Unit) -> Unit {
+        var remaining = 0
+        var checkedAt = 0L
+        return { part, file, progress ->
+            if (experimentalLegacyProfile) copy(part, file, progress)
+            else {
+                if (remaining == 0 || clock() - checkedAt >= 2_000_000_000L) {
+                    validate()
+                    checkedAt = clock()
+                    remaining = 32
+                }
+                try {
+                    transfer(part.path, part.size, file, validated = true, progress = progress)
+                    remaining--
+                } catch (failure: Exception) {
+                    remaining = 0
+                    throw failure
+                }
+            }
+        }
+    }
+
     suspend fun copy(part: Part, file: Path, progress: (Long) -> Unit) =
         transfer(part.path, part.size, file, progress = progress)
 
@@ -290,17 +416,28 @@ class BackupSource(
         size: Long,
         file: Path,
         timeoutMs: Long = 900_000,
+        validated: Boolean = false,
         progress: (Long) -> Unit,
     ) {
-        validate()
+        require(safePath(path) && size >= 0)
+        if (!validated) validate()
+        if (path.startsWith("/storage/") && !path.startsWith("$root/")) {
+            require(removableVolume(path) in volumes()) { "Volume is no longer mounted for this profile." }
+        }
+        if (experimentalLegacyProfile) {
+            require(canonical(quote(path)) == path) { "Unsafe legacy transfer path." }
+            require(shell("[ -f ${quote(path)} ] && echo regular") == "regular")
+        }
         runner
             .execute(
                 Command(
                     installation.path,
                     // ADB exec-out escapes arguments after the command on the host.
-                    prefix + listOf("exec-out", "cat", path),
+                    if (experimentalLegacyProfile) prefix + listOf("exec-out", "sh", "-c",
+                        "cat < \"\$1\" 2>/dev/null && printf ok", "sh", path)
+                    else prefix + listOf("exec-out", "sh", "-c", checkedRead, "sh", user.toString(), path),
                     timeoutMs = timeoutMs,
-                    transfer = FileTransfer(file, size, progress),
+                    transfer = FileTransfer(file, size, "ok", progress),
                 )
             )
             .checked()
@@ -312,3 +449,19 @@ class BackupSource(
 
     private fun quote(path: String) = "'" + path.replace("'", "'\\''") + "'"
 }
+
+// exec-out can merge diagnostics into stdout and may lose the remote exit code.
+// Pass the user and path as literal positional arguments. The sentinel after readlink
+// preserves trailing newlines. The host requires the trailer even for empty files.
+internal val checkedRead = """
+    exec 2>/dev/null
+    [ "${'$'}(am get-current-user)" = "${'$'}1" ] || exit 20
+    p=${'$'}2
+    [ -f "${'$'}p" ] || exit 21
+    {
+        actual=${'$'}(readlink /proc/self/fd/3 && printf .) || exit 22
+        [ "${'$'}actual" = "${'$'}(printf '%s\n.' "${'$'}p")" ] || exit 23
+        [ -f /proc/self/fd/3 ] || exit 24
+        cat <&3 && printf ok
+    } 3< "${'$'}p"
+""".trimIndent()

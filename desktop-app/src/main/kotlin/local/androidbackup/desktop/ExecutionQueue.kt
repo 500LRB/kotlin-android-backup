@@ -12,6 +12,10 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import local.androidbackup.core.OperationReport
+import local.androidbackup.core.ReportItemKind
+import local.androidbackup.core.ReportRow
+import local.androidbackup.core.ReportWarning
 import local.androidbackup.core.ExecutionEvent
 import local.androidbackup.core.ExecutionStatus
 import local.androidbackup.core.ExecutionStatus.*
@@ -58,7 +62,7 @@ internal data class ExecutionSnapshot(
  * Milestones and byte updates are reduced before StateFlow delivery, so fast phases remain in the
  * log.
  */
-internal class ExecutionQueue(val items: List<QueueItem>, operation: String) {
+internal class ExecutionQueue(val items: List<QueueItem>, private val operation: String) {
     val state = MutableStateFlow(ExecutionSnapshot().append("$operation started"))
     var follow by mutableStateOf(true)
     var showLog by mutableStateOf(false)
@@ -70,6 +74,13 @@ internal class ExecutionQueue(val items: List<QueueItem>, operation: String) {
             .flatMap { item -> item.components.map { item.id to it.id } }
             .associateWith { MutableStateFlow<ExecutionEvent?>(null) }
     private val reused = items.associate { it.id to MutableStateFlow(0) }
+    private val warnings = java.util.concurrent.ConcurrentHashMap<String, ReportWarning>()
+
+    fun report(warningCount: Int): OperationReport = OperationReport(
+        operation == "Backup", requireNotNull(state.value.outcome), warningCount,
+        items.map { ReportRow(ReportItemKind.valueOf(it.kind.name), row(it.id).value?.status, warnings[it.id]) },
+    )
+
     private var lastByteUpdate = 0L
 
     fun row(id: String) = rows.getValue(id)
@@ -80,6 +91,15 @@ internal class ExecutionQueue(val items: List<QueueItem>, operation: String) {
 
     // The engine sends ordered events for one active item at a time.
     fun accept(event: ExecutionEvent) {
+        event.warning?.let { warning ->
+            warnings[event.item] = when {
+                warning.startsWith("Signing certificate") -> ReportWarning.SIGNATURE
+                warning.startsWith("Final recheck") -> ReportWarning.METADATA
+                warning.contains("modification time") -> ReportWarning.TIMESTAMP
+                warning.startsWith("Skipped") -> ReportWarning.EXCLUDED
+                else -> ReportWarning.OTHER
+            }
+        }
         val item = rows.getValue(event.item)
         val part = event.component?.let { parts[event.item to it] }
         val key = Triple(event.item, event.component, event.phase)

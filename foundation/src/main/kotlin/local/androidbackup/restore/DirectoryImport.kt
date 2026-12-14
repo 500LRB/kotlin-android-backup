@@ -5,6 +5,11 @@ import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
+import local.androidbackup.device.legacyStorageRoots
+import local.androidbackup.backup.REMOVABLE
+import local.androidbackup.backup.removableVolume
+import local.androidbackup.backup.removableDestination
+import local.androidbackup.backup.checkManifestDepth
 import local.androidbackup.backup.AppPreview
 import local.androidbackup.backup.MAX_THUMBNAILS
 import local.androidbackup.backup.readPreview
@@ -32,7 +37,7 @@ data class RestoreItem(
     val preview: AppPreview? = null,
 )
 
-data class Snapshot(val id: UUID, val sourceUser: Int, val items: List<RestoreItem>)
+data class Snapshot(val id: UUID, val sourceUser: Int, val items: List<RestoreItem>, val discardedPreviews: Int = 0)
 
 private val hashPattern = Regex("[0-9a-f]{64}")
 private val folders = setOf("DCIM", "Pictures", "Movies", "Music", "Download", "Documents")
@@ -43,19 +48,6 @@ private fun JsonObject.optional(key: String) = get(key)?.jsonPrimitive?.contentO
 
 private fun JsonObject.strings(key: String) =
     getValue(key).jsonArray.map { it.jsonPrimitive.content }
-
-private fun checkManifestDepth(json: String) {
-    var depth = 0
-    var quoted = false
-    var escaped = false
-    for (c in json) when {
-        escaped -> escaped = false
-        quoted && c == '\\' -> escaped = true
-        c == '"' -> quoted = !quoted
-        !quoted && (c == '[' || c == '{') -> require(++depth <= 32) { "Manifest is nested too deeply." }
-        !quoted && (c == ']' || c == '}') -> depth--
-    }
-}
 
 suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): Snapshot =
     withContext(Dispatchers.IO) {
@@ -94,6 +86,7 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
         val user = json.string("user").toInt().also { require(it >= 0) }
         val signatures = json.getValue("signerCertificateSha256").jsonObject
         var thumbnailBudget = MAX_THUMBNAILS
+        var discarded = 0
         val entries = mutableListOf<RestoreItem>()
         val seen = mutableSetOf<String>()
         fun add(item: RestoreItem) {
@@ -105,17 +98,22 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
             val category = item.string("category")
             val app = category in setOf("User apps", "System apps")
             val source = item.string("source")
-            require(app || "preview" !in item)
+            if (!app && "preview" in item) discarded++
             require(item.string("privateData") == "not selected")
             fun relative(path: String): String {
-                val prefix = "/storage/emulated/$user/"
+                val legacyRoot = legacyStorageRoots.firstOrNull { user == 0 && source.startsWith("$it/") }
+                val prefix = when {
+                    category == REMOVABLE -> "/storage/${removableVolume(source)}/"
+                    legacyRoot != null -> "$legacyRoot/"
+                    else -> "/storage/emulated/$user/"
+                }
                 require(
                     path.length <= 4096 && path.startsWith(prefix) && path.none(Char::isISOControl)
                 )
                 val rel = path.removePrefix(prefix)
                 val components = rel.split('/')
                 require(
-                    components.first() == category &&
+                    (if (category == REMOVABLE) components.first() in folders else components.first() == category) &&
                         components.none {
                             it.isEmpty() || it.startsWith('.') || it.equals("cache", true)
                         }
@@ -123,11 +121,12 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
                 require(path == source || path.startsWith("$source/")) {
                     "File outside selected folder."
                 }
+                if (category == REMOVABLE) return removableDestination(path)
                 return rel
             }
             if (app) require(source.matches(Regex("[A-Za-z][A-Za-z0-9_.]*")))
             else {
-                require(category in folders) { "Unsupported file category." }
+                require(category in folders || category == REMOVABLE) { "Unsupported file category." }
                 relative(source)
             }
             val dirs = item.strings("directories")
@@ -177,15 +176,23 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
                         category,
                         item.optional("versionName"),
                         item["preview"]?.let {
-                            val preview = readPreview(root, i, it.jsonObject)
-                            thumbnailBudget -= preview.png?.size ?: 0
-                            require(thumbnailBudget >= 0) { "Too many thumbnail bytes." }
-                            preview
+                            try {
+                                readPreview(root, i, it.jsonObject) { bytes ->
+                                    require(bytes <= thumbnailBudget)
+                                    thumbnailBudget -= bytes
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                discarded++
+                                null
+                            }
                         },
                     )
                 )
             } else
                 parts.forEach {
+                    if (category == REMOVABLE) require(it.part.path.removePrefix("/storage/${removableVolume(source)}/").contains('/'))
                     val path = relative(it.part.path)
                     require(path.contains('/')) { "A storage category cannot be a file." }
                     add(RestoreItem(path, Kind.FILE, listOf(it), category = category))
@@ -206,5 +213,5 @@ suspend fun importDirectory(directory: Path, progress: (String) -> Unit = {}): S
         ) {
             "Conflicting file and directory paths."
         }
-        Snapshot(uuid, user, entries)
+        Snapshot(uuid, user, entries, discarded)
     }

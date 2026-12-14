@@ -85,6 +85,13 @@ class DirectoryBackupTest {
         assertEquals(ExecutionStatus.CANCELLED, events.last().status)
         assertEquals(item.parts.last().path, events.last().component)
         assertFalse(events.any { it.component == null && it.status == ExecutionStatus.VERIFIED })
+        val recovery = interruptedBackups(root).entries.single()
+        assertEquals("Cancelled", recovery.status)
+        assertEquals(setOf(item.choice), recoveryChoices(root, recovery))
+        assertTrue(recovery.matches(plan))
+        assertFalse(recovery.matches(plan.copy(serial = "other")))
+        assertFalse(recovery.matches(plan.copy(user = 1)))
+        assertFalse(recovery.matches(plan.copy(items = listOf(item.copy(version = "other")))))
         val copied = mutableListOf<String>()
         events.clear()
         write(
@@ -94,6 +101,8 @@ class DirectoryBackupTest {
             },
             event = events::add,
         )
+        assertTrue(interruptedBackups(root).entries.isEmpty())
+        assertTrue(runCatching { recoveryChoices(root, recovery) }.isFailure)
         assertEquals(listOf(item.parts.last().path), copied)
         assertTrue(
             events.any {
@@ -103,6 +112,33 @@ class DirectoryBackupTest {
         assertTrue(events.any { it.warning?.contains("Signing certificate") == true })
         assertEquals(ExecutionStatus.VERIFIED, events.last().status)
         assertNull(events.last().component)
+    }
+
+    @Test
+    fun recoveryBrowserBoundsJournalsAndSupportsOldSelections() = runBlocking {
+        val key = plan.stagingKey()
+        val folder = Files.createDirectory(root.resolve(".incomplete-$key"))
+        val manifest = folder.resolve("journal.json")
+        val journal = buildJsonObject {
+            put("operation", java.util.UUID.randomUUID().toString())
+            put("planSha256", key)
+            put("status", "Failed")
+            put("payloadCount", 2)
+            put("completedThisRun", 0)
+        }
+        Files.writeString(manifest, journal.toString())
+        val old = interruptedBackups(root).entries.single()
+        assertTrue(old.matches(plan))
+        assertFalse(old.hasSelection)
+        Files.write(manifest, ByteArray(256 * 1024 + 1))
+        assertEquals(1, interruptedBackups(root).unreadable)
+        Files.writeString(manifest, "[".repeat(10000))
+        assertEquals(1, interruptedBackups(root).unreadable)
+        if (java.io.File.separatorChar == '/') {
+            Files.delete(manifest)
+            Files.createSymbolicLink(manifest, Files.writeString(root.resolve("outside"), journal.toString()))
+            assertEquals(1, interruptedBackups(root).unreadable)
+        }
     }
 
     @Test
@@ -342,33 +378,33 @@ class DirectoryBackupTest {
     }
 
     @Test
-    fun thumbnailsAreForcedBeforePublicationAndRetryDoesNotDependOnThePreview() = runBlocking {
+    fun thumbnailSyncFailureOmitsPreviewAndCommitsVerifiedPayload() = runBlocking {
         val sync = RecordingSync().apply { failAt = "thumbnail" }
-        var label = "First"
         val writer = DirectoryBackup(null, { Long.MAX_VALUE }, { _, _ -> throw UnsupportedOperationException() },
-            sync, previews = { _, _ -> AppPreview(label, thumbnail()) })
-        val failed = runCatching {
-            writer.write(root, plan, { _, file, _ -> Files.write(file, bytes) }, { item }, {})
-        }
-        assertEquals("thumbnail", failed.exceptionOrNull()?.message)
-        assertEquals(0, committed())
-        label = "Retry"
-        sync.failAt = null
-        val saved = writer.write(root, plan, { _, _, _ -> error("Unexpected transfer") }, { item }, {})
-        assertTrue(sync.calls.lastIndexOf("thumbnail") < sync.calls.indexOf("manifest"))
-        val preview = importDirectory(saved.directory).items.single().preview
-        assertEquals(label, preview?.label)
-        assertArrayEquals(thumbnail(), preview?.png)
+            sync, previews = { _, _ -> AppPreview("Notes", thumbnail()) })
+        val saved = writer.write(root, plan, { _, file, _ -> Files.write(file, bytes) }, { item }, {})
+        assertTrue(saved.warnings.any { "preview" in it })
+        assertFalse(Files.exists(saved.directory.resolve("icon-0.png")))
+        assertNull(importDirectory(saved.directory).items.single().preview)
     }
 
     @Test
-    fun importRejectsUnboundedInvalidAndDamagedPreviews() = runBlocking {
+    fun damagedPreviewsAreDiscardedWithoutWeakeningPayloadChecks() = runBlocking {
         val png = thumbnail()
         val directory = DirectoryBackup(previews = { _, _ -> AppPreview("Notes", png) })
             .write(root, plan, { _, file, _ -> Files.write(file, bytes) }, { item }, {}).directory
         val manifest = directory.resolve("manifest.json")
         val original = Files.readString(manifest)
         val icon = directory.resolve("icon-0.png")
+        assertFalse(original.substringAfter("\"thumbnail\":{").substringBefore("}").contains("sha256"))
+        Files.writeString(manifest, original.replace("\"thumbnail\":{", "\"thumbnail\":{\"sha256\":\"ignored\","))
+        assertArrayEquals(png, importDirectory(directory).items.single().preview?.png)
+        suspend fun assertDiscarded() {
+            val snapshot = importDirectory(directory)
+            assertEquals(1, snapshot.discardedPreviews)
+            assertNull(snapshot.items.single().preview)
+            assertEquals(item.parts, snapshot.items.single().parts.map { it.part })
+        }
         for (changed in listOf(
             original.replace("icon-0.png", "../outside.png"),
             original.replace("Notes", "n".repeat(161)),
@@ -377,17 +413,19 @@ class DirectoryBackupTest {
         )) {
             assertNotEquals(original, changed)
             Files.writeString(manifest, changed)
-            assertTrue(runCatching { importDirectory(directory) }.isFailure)
+            assertDiscarded()
         }
         Files.writeString(manifest, original)
-        Files.write(icon, ByteArray(png.size))
-        assertTrue(runCatching { importDirectory(directory) }.isFailure)
+        Files.write(icon, png.copyOf().also { it[29] = (it[29].toInt() xor 1).toByte() })
+        assertDiscarded()
         Files.delete(icon)
-        assertTrue(runCatching { importDirectory(directory) }.isFailure)
+        assertDiscarded()
         if (java.io.File.separatorChar == '/') {
             Files.createSymbolicLink(icon, Files.write(root.resolve("outside.png"), png))
-            assertTrue(runCatching { importDirectory(directory) }.isFailure)
+            assertDiscarded()
         }
+        Files.write(directory.resolve("item-0-0.apk"), ByteArray(4))
+        assertTrue(runCatching { importDirectory(directory) }.isFailure)
         assertThrows(IllegalArgumentException::class.java) { AppPreview(null, thumbnail(49)) }
         assertThrows(IllegalArgumentException::class.java) { AppPreview(null, ByteArray(16385)) }
         Unit

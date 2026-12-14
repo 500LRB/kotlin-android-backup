@@ -13,6 +13,26 @@ class ExecutionQueueTest {
     @get:Rule val ui = createComposeRule()
 
     @Test
+    fun reportsUseOrdinalsAndNeverExportRawDiagnosticsOrPaths() = kotlinx.coroutines.runBlocking {
+        val folder = java.nio.file.Files.createTempDirectory("reports")
+        val id = "/storage/emulated/10/Documents/private"
+        val queue = ExecutionQueue(listOf(QueueItem(id, QueueKind.FILE, 42),
+            QueueItem("private.package", QueueKind.APPLICATION, 20)), "Restore")
+        queue.accept(ExecutionEvent(id, VERIFIED, "private phase", warning = "private warning"))
+        queue.accept(ExecutionEvent("private.package", SKIPPED, "private reason"))
+        queue.finish(VERIFIED, "private completion")
+        val report = queue.report(1)
+        for (format in local.androidbackup.core.ReportFormat.entries) {
+            val file = report.export(folder, format)
+            val text = java.nio.file.Files.readString(file)
+            org.junit.Assert.assertFalse("private" in text)
+            org.junit.Assert.assertTrue("Partially completed" in text && "Skipped" in text && "Verified" in text)
+            java.nio.file.Files.delete(file)
+        }
+        java.nio.file.Files.delete(folder)
+    }
+
+    @Test
     fun followingCanBeDisabledAndResultsRemainAfterCancellation() {
         val queue =
             ExecutionQueue((1..30).map { QueueItem("File $it", QueueKind.FILE, 5) }, "Restore")

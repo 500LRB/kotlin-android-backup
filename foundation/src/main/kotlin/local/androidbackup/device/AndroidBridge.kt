@@ -11,6 +11,7 @@ interface DeviceBridge {
     suspend fun pair(endpoint: String, code: String)
     suspend fun connect(endpoint: String)
     suspend fun discoverWireless(): List<String>
+    suspend fun enableTcp(target: DeviceSession) { throw AdbFailure("USB-assisted TCP/IP is unavailable.") }
     suspend fun reboot(target: DeviceSession, mode: RebootMode) { throw AdbFailure("Reboot is unavailable.") }
 }
 
@@ -63,6 +64,15 @@ class AndroidBridge(private val installation: Installation, private val runner: 
             throw SessionLost()
     }
 
+    override suspend fun enableTcp(target: DeviceSession) {
+        val roster = devices()
+        if (roster.devices.none { it.connection == Connection.USB && roster.target(it) == target } ||
+            command(target, listOf("get-serialno")).checked() != target.serial) throw SessionLost()
+        val output = command(target, listOf("tcpip", "5555"), 15_000).checked()
+        if (!output.contains("restarting in TCP mode port: 5555", ignoreCase = true))
+            throw AdbFailure("USB-assisted TCP/IP was not confirmed. Check the device before reconnecting.")
+    }
+
     override suspend fun reboot(target: DeviceSession, mode: RebootMode) {
         validate(target)
         if (mode !in setOf(RebootMode.SYSTEM, RebootMode.RECOVERY)) {
@@ -96,7 +106,7 @@ class AndroidBridge(private val installation: Installation, private val runner: 
         step("Reading Android properties", 1)
         val properties = mapOf("Manufacturer" to "ro.product.manufacturer", "Model" to "ro.product.model",
             "Android" to "ro.build.version.release", "API level" to "ro.build.version.sdk",
-            "Security patch" to "ro.build.version.security_patch", "CPU ABIs" to "ro.product.cpu.abilist",
+            "Resource locale" to "persist.sys.locale", "Security patch" to "ro.build.version.security_patch", "CPU ABIs" to "ro.product.cpu.abilist",
             "Build fingerprint" to "ro.build.fingerprint")
         for ((label, key) in properties) fields[label] = clean(optional(label, "getprop", key))
         val api = fields["API level"]?.toIntOrNull()
@@ -109,7 +119,7 @@ class AndroidBridge(private val installation: Installation, private val runner: 
                 .distinct().joinToString(", ").ifBlank { null }
         }
         if (legacy && fields["Android"] == null && api == 23) fields["Android"] = "6.0 (API 23)"
-        if (legacy && (api ?: 23) < 23) warnings += "Experimental inspection only. Directory backup and restore are unavailable before Android 6.0."
+        if (legacy && (api ?: 23) < 23) warnings += "Experimental backup and restore. Compatibility is untested and operations may fail."
         suspend fun currentUser() = readCurrentUser(legacy) { args -> shell(*args.toTypedArray()) }
         val dynamic = shell("getprop", "ro.boot.dynamic_partitions")
         fields["Dynamic partitions"] = dynamic.out.trim().takeIf { dynamic.exit == 0 && it in setOf("true", "false") }
@@ -121,8 +131,14 @@ class AndroidBridge(private val installation: Installation, private val runner: 
         fields["Visible user IDs"] = optional("User list", "pm", "list", "users")?.let {
             Regex("""UserInfo\{(\d+):""").findAll(it).map { m -> m.groupValues[1] }.distinct().joinToString(", ").ifEmpty { null }
         }
+        if (legacy && api in 8..16 && user == 0) {
+            val root = try { resolveDevicePath("'/sdcard'", true) { args -> shell(*args.toTypedArray()) } }
+            catch (_: AdbFailure) { null }
+            fields["Legacy storage"] = root?.takeIf { it in legacyStorageRoots }
+        }
         val count = user?.let {
-            val reply = shell("pm", "list", "packages", "--user", it.toString())
+            val reply = if (legacy && api in 8..16 && it == 0) shell("pm", "list", "packages")
+                else shell("pm", "list", "packages", "--user", it.toString())
             withContext(Dispatchers.Default) { parsePackageCount(reply) }
         }
         if (count == null) warnings += "Package count unavailable for the current Android user."

@@ -79,13 +79,13 @@ class RoundTripTest {
         var signerPulls = 0
         var installedHashes = 0
 
-        fun engine(api: String = "34", space: (Path) -> Long = { Long.MAX_VALUE }) =
+        fun engine(api: String = "34", legacy: Boolean = false, space: (Path) -> Long = { Long.MAX_VALUE }) =
             RestoreEngine(
                 Inspection(session, mapOf("API level" to api), RootState.UNKNOWN, 0, emptyList()),
                 0,
                 Installation(Path.of("adb"), "1.0.41", null),
                 this,
-                usableStagingSpace = space,
+                experimentalLegacyProfile = legacy, usableStagingSpace = space,
             )
 
         override suspend fun execute(request: Command): Reply {
@@ -148,6 +148,7 @@ class RoundTripTest {
                                 ""
                             }
                             "mv" -> {
+                                if ("--help" in a) return Reply(0, "mv [-fn]", "")
                                 writes++
                                 val from = path(a[a.lastIndex - 1])
                                 val to = path(a.last())
@@ -159,7 +160,7 @@ class RoundTripTest {
                                 files.remove(path(a.last()))
                                 ""
                             }
-                            "sha256sum" -> hash(files.getValue(path(a.last()))) + "  -"
+                            "sha256sum" -> hash(if (a.last() == "/dev/null") byteArrayOf() else files.getValue(path(a.last()))) + "  -"
                             "stat" -> if (a[3] == "'%Y'") times[path(a.last())]?.toString().orEmpty()
                                 else "${files.getValue(path(a.last())).size} 123"
                             "TZ=UTC0" -> {
@@ -190,7 +191,13 @@ class RoundTripTest {
 
     @Test
     fun signedSplitAndFileRoundTripAcrossProfilesWithConflict() = runBlocking {
-        val snapshot = importDirectory(backup())
+        val directory = backup()
+        val manifest = directory.resolve("manifest.json")
+        Files.writeString(manifest, Files.readString(manifest).replaceFirst(
+            "\"category\":", "\"preview\":{\"thumbnail\":{\"file\":\"icon-0.png\",\"size\":100}},\"category\":"
+        ))
+        val snapshot = importDirectory(directory)
+        assertEquals(1, snapshot.discardedPreviews)
         val target = Target()
         target.files[document] = "existing".toByteArray()
         val engine = target.engine()
@@ -211,6 +218,22 @@ class RoundTripTest {
         assertTrue("/storage/emulated/0/Documents/empty" in target.dirs)
         assertTrue("Verifying installed APKs" in phases && "Verifying restored file" in phases)
         assertEquals(3, results.count { it.outcome == "Verified" })
+    }
+
+    @Test
+    fun legacyRestoreRequiresOptInAndRejectsSplitsButVerifiesSharedFiles() = runBlocking {
+        val snapshot = importDirectory(backup())
+        val target = Target()
+        val file = snapshot.items.single { it.kind == Kind.FILE }
+        assertEquals(listOf(Decision.SKIP), target.engine("19").review(listOf(file)) {}.single().options)
+        val engine = target.engine("19", legacy = true)
+        val app = snapshot.items.single { it.kind == Kind.APK }
+        assertTrue(engine.review(listOf(app)) {}.single().reason.contains("Split APK"))
+        val plan = engine.review(listOf(file)) {}
+        assertTrue(plan.single().reason, Decision.RESTORE in plan.single().options)
+        assertEquals(0, target.writes)
+        engine.execute(plan, mapOf(file.id to Decision.RESTORE), {}, {})
+        assertArrayEquals(body, target.files[document])
     }
 
     @Test

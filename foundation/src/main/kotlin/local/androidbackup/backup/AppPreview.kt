@@ -6,8 +6,6 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption.CREATE_NEW
-import java.security.MessageDigest
-import java.util.HexFormat
 import java.util.zip.CRC32
 import javax.imageio.ImageIO
 import javax.imageio.stream.MemoryCacheImageInputStream
@@ -18,8 +16,6 @@ import kotlinx.serialization.json.*
 private const val MAX_PNG = 16 * 1024
 internal const val MAX_THUMBNAILS = 16 * 1024 * 1024
 internal fun thumbnailName(index: Int) = "icon-$index.png"
-
-private fun ByteArray.sha256() = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(this))
 
 /** Presentation only. Neither field is a package identifier or a signer assertion. */
 class AppPreview(val label: String?, val png: ByteArray?) {
@@ -59,19 +55,18 @@ private fun validateThumbnail(bytes: ByteArray) {
     requireNotNull(ImageIO.read(MemoryCacheImageInputStream(ByteArrayInputStream(bytes))))
 }
 
-internal fun readPreview(root: Path, index: Int, json: JsonObject): AppPreview {
+internal fun readPreview(root: Path, index: Int, json: JsonObject, reserve: (Int) -> Unit = {}): AppPreview {
     val label = json["label"]?.jsonPrimitive?.also { require(it.isString) }?.content
     val png = json["thumbnail"]?.jsonObject?.let { thumbnail ->
         val name = thumbnailName(index)
         require(thumbnail["file"] == JsonPrimitive(name))
         val size = thumbnail.getValue("size").jsonPrimitive.int
         require(size in 1..MAX_PNG && thumbnail["size"] == JsonPrimitive(size))
+        reserve(size) // Charge malformed images too, before any I/O or decoding.
         val path = root.resolve(name)
         require(Files.isRegularFile(path, NOFOLLOW_LINKS) && Files.size(path) == size.toLong())
         val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readNBytes(size + 1) }
-        require(bytes.size == size && thumbnail["sha256"] == JsonPrimitive(bytes.sha256())) {
-            "Damaged thumbnail: $name"
-        }
+        require(bytes.size == size)
         bytes
     }
     return AppPreview(label, png)
@@ -84,6 +79,7 @@ internal suspend fun addPreviews(
     output: Path,
     created: MutableList<Path>,
     sync: StorageSync,
+    omitted: () -> Unit,
 ): JsonObject {
     var budget = remainingBytes
     val entries = manifest.getValue("items").jsonArray.mapIndexed { index, entry ->
@@ -96,22 +92,33 @@ internal suspend fun addPreviews(
             if (png != null) putJsonObject("thumbnail") {
                 put("file", name)
                 put("size", png.size)
-                put("sha256", png.sha256())
             }
         }
         // The optional field must never push an otherwise valid manifest over the size limit.
         val cost = ",\"preview\":".length + metadata.toString().encodeToByteArray().size
-        if (metadata.isEmpty() || cost > budget) return@mapIndexed entry
-        budget -= cost
+        if (cost > budget) {
+            omitted()
+            return@mapIndexed entry
+        }
         if (png != null) {
             val path = output.resolve(name)
-            Files.newOutputStream(path, CREATE_NEW).use {
-                created.add(path)
-                it.write(png)
+            try {
+                Files.newOutputStream(path, CREATE_NEW).use {
+                    created.add(path)
+                    it.write(png)
+                }
+                sync.file(path)
+                readPreview(output, index, metadata)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Never remove an existing file if CREATE_NEW failed.
+                if (created.lastOrNull() == path) Files.deleteIfExists(path)
+                omitted()
+                return@mapIndexed entry
             }
-            sync.file(path)
-            readPreview(output, index, metadata)
         }
+        budget -= cost
         JsonObject(entry.jsonObject + ("preview" to metadata))
     }
     return JsonObject(manifest + ("items" to JsonArray(entries)))

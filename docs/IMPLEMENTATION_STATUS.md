@@ -1,5 +1,21 @@
 # Implementation status
 
+## 2026-12-13 · Directory backup and connectivity
+
+**#28** Optional preview failures now produce warnings. Older thumbnail hashes are ignored. Payload SHA-256, bounded PNG decoding and publication checks remain mandatory.
+
+**#29** Experimental directory operations now use explicit profile checks, legacy size and storage fallbacks, independent SHA-256 readback and per-item restore checks. Hardware testing remains open.
+
+**#30** Shared presentation metadata is bounded and independently removable. Profile IDs never determine backup identity. Cross-profile tests check transfer counts, version and locale changes, migration, restart and snapshot hashes.
+
+**#31** Modern sequential backup revalidates the roster, serial and user every 32 files or two seconds, whichever comes first. Each pinned stream checks the active user and the opened regular file, with a completion trailer. Experimental legacy transfers retain separate validation. Different mount aliases can fail closed.
+
+For 320 transfers with a fixed clock, the runner fixture counted 350 host ADB calls versus 1,280 before batching (72.7% fewer). This excludes planning and source rechecks. A Linux process simulation using 4 KiB files, three /bin/true stand-ins for session checks and a stub current-user command gave noisy medians of 12.21 s before and 10.33 s after over three runs alongside the build. This does not measure phone throughput or predict a hardware speedup.
+
+**#32** Managed ADB installation, saved connection addresses and consent-based USB-assisted TCP/IP are implemented. The two official archives passed checksum and extraction checks. See [compatibility evidence](COMPATIBILITY.md) for hardware gaps.
+
+**#33** Backup exclusions apply to selection, recursive enumeration and rechecks. Removable storage requires a confirmed profile mount. Fixture tests cover exclusions, unmounted and wrong-user volumes and portable destination mapping. The recovery browser checks a fresh plan before retry and the result screens can export sanitized JSON and plain text.
+
 ## 2026-12-12 · Portable app previews and device profiles (#25 and #26)
 
 **#25** adds optional version 1 application labels and checked PNG thumbnails. Restore prefers the saved preview. Tests move the snapshot, remove the profile, verify that the APK parser is bypassed, exercise legacy fallback and reject unsafe, damaged and oversized metadata. Preview failures during extraction leave the APK backup available. Referenced thumbnails must pass integrity checks. [Snapshot format](BACKUP_FORMAT.md#portable-app-previews)

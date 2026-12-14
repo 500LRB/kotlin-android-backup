@@ -10,7 +10,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.dp
 import local.androidbackup.backup.*
 
-internal data class AppBadge(val name: String?, val icon: ImageBitmap?)
+internal data class AppBadge(val name: String?, val icon: ImageBitmap?, val provisional: Boolean = false)
 
 internal fun formatSize(bytes: Long): String {
     val units = listOf("B", "KiB", "MiB", "GiB", "TiB")

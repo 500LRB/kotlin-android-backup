@@ -4,6 +4,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import local.androidbackup.adb.*
@@ -26,19 +27,26 @@ data class ScreenState(
     val selected: DeviceSession? = null, val info: Inspection? = null, val progress: ProbeProgress? = null,
     val consent: Boolean = false, val nonRoot: Boolean = prefs.attemptWithoutRoot, val notice: String? = null,
     val rebooting: Boolean = false,
+    val toolsProgress: ToolsProgress? = null,
     val savedDevices: List<SavedDevice> = emptyList(),
     val wirelessBusy: Boolean = false, val wirelessMessage: String? = null, val services: List<String> = emptyList()
 )
 
-internal fun Inspection.canUseDirectoryWorkflows(): Boolean =
+internal fun Inspection.canUseDirectoryWorkflows(experimental: Boolean = false): Boolean =
     fields["Current user"]?.toIntOrNull()?.let { it >= 0 } == true &&
-        fields["API level"]?.toIntOrNull()?.let { it >= 23 } != false
+        fields["API level"]?.toIntOrNull()?.let { it >= 23 || (experimental && it in 8..22) } != false
 
 internal fun ScreenState.canReboot(target: DeviceSession, mode: RebootMode): Boolean =
     !rebooting && !wirelessBusy && !searching && stage == null && progress == null && selected == target &&
         inventory?.contains(target) == true && info?.let { it.target == target && mode.unavailableReason(it) == null } == true
 
 sealed interface Action {
+    data object InstallTools : Action
+    data object CancelInstall : Action
+    data class EnableTcp(val target: DeviceSession) : Action
+    data class SaveEndpoint(val value: String) : Action
+    data class ForgetEndpoint(val value: String) : Action
+    data object ClearPreviews : Action
     data class ForgetDevice(val key: String) : Action
     data class Reboot(val target: DeviceSession, val mode: RebootMode) : Action
     data class Navigate(val page: Page) : Action
@@ -54,6 +62,7 @@ sealed interface Action {
     data class Start(val returnTo: Page? = null) : Action
     data class ExperimentalLegacy(val enabled: Boolean) : Action
     data class AllowLargeBackups(val enabled: Boolean) : Action
+    data class Exclude(val patterns: List<String>) : Action
     data class FastBackup(val enabled: Boolean) : Action
     data object Refresh : Action
     data object Back : Action
@@ -68,11 +77,13 @@ class Workspace(
     private val locate: suspend (String) -> Installation, private val bridgeFor: (Installation) -> DeviceBridge,
     private val save: suspend (Preferences) -> Unit, private val pollMs: Long = 4_000,
     private val profiles: DeviceProfiles? = null,
+    private val tools: ManagedTools? = null,
 ) {
     private val mutable = MutableStateFlow(ScreenState(prefs, notice = initialNotice))
     val state = mutable.asStateFlow()
     private val s get() = mutable.value
     private var bridge: DeviceBridge? = null
+    private var download: Job? = null
     private var monitor: Job? = null
     private var inspection: Job? = null
     private var setupDestination: Page? = null
@@ -110,8 +121,27 @@ class Workspace(
     }
 
     fun dispatch(action: Action, transferBusy: Boolean = false) {
+        if (transferBusy && (action is Action.Configure || action is Action.Pair || action is Action.Connect || action == Action.Mdns)) return
         if (s.rebooting && action !is Action.Navigate && action != Action.Refresh) return
+        if (s.toolsProgress != null && action != Action.CancelInstall && action !is Action.Navigate) return
         when (action) {
+            Action.CancelInstall -> download?.cancel()
+            Action.InstallTools -> if (!transferBusy && !s.searching && !s.wirelessBusy && s.progress == null) install()
+            is Action.EnableTcp -> if (!transferBusy && s.stage == null && s.progress == null &&
+                s.selected == action.target && s.info?.target == action.target &&
+                s.inventory?.devices?.any { it.connection == Connection.USB && s.inventory?.target(it) == action.target } == true
+            ) wireless {
+                try { enableTcp(action.target) } finally { invalidate() }
+                "ADB restart requested on port 5555. Connect manually and inspect the new transport."
+            }
+            is Action.SaveEndpoint -> try {
+                val endpoint = validateEndpoint(action.value)
+                preferences(s.prefs.copy(endpoints = (listOf(endpoint) + s.prefs.endpoints).distinct().take(16)))
+            } catch (error: AdbFailure) {
+                mutable.value = s.copy(wirelessMessage = error.message)
+            }
+            is Action.ForgetEndpoint -> preferences(s.prefs.copy(endpoints = s.prefs.endpoints - action.value))
+            Action.ClearPreviews -> if (!transferBusy) scope.launch { updateProfiles { clearPreviews() } }
             is Action.ForgetDevice -> if (!transferBusy && s.savedDevices.any { it.key == action.key }) {
                 scope.launch { updateProfiles { remove(action.key) } }
             }
@@ -159,6 +189,15 @@ class Workspace(
                     notice = if (s.selected != null) "Inspect the device again to apply compatibility settings." else s.notice)
             }
             is Action.AllowLargeBackups -> if (!transferBusy) preferences(s.prefs.copy(allowLargeBackups = action.enabled))
+            is Action.Exclude -> if (!transferBusy) {
+                try {
+                    val rules = local.androidbackup.backup.Exclusions(action.patterns)
+                    preferences(s.prefs.copy(exclusions = rules.patterns))
+                    mutable.value = s.copy(notice = "Exclusions saved. Review a new selection.")
+                } catch (error: IllegalArgumentException) {
+                    mutable.value = s.copy(notice = error.message)
+                }
+            }
             is Action.FastBackup -> if (!transferBusy) preferences(s.prefs.copy(fastBackup = action.enabled))
             Action.Next -> when (s.stage) {
                 Stage.TOOLS -> if (s.installation != null) go(Stage.DEVICE)
@@ -184,6 +223,26 @@ class Workspace(
     private fun preferences(value: Preferences) {
         mutable.value = s.copy(prefs = value)
         saves.trySend(value)
+    }
+
+    private fun install() {
+        val installer = tools ?: return
+        mutable.value = s.copy(toolsProgress = ToolsProgress("Connecting", 0, 0), notice = null)
+        download = scope.launch {
+            try {
+                val path = installer.install { progress ->
+                    mutable.update { it.copy(toolsProgress = progress) }
+                }.toString()
+                preferences(s.prefs.copy(adbPath = path))
+                configure(path)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutable.value = s.copy(notice = "Platform Tools installation failed. ${error.message ?: "Select ADB manually."}")
+            } finally {
+                mutable.value = s.copy(toolsProgress = null)
+            }
+        }
     }
 
     private fun configure(path: String) {
@@ -237,7 +296,7 @@ class Workspace(
             try {
                 val info = client.inspect(target, consent, s.prefs.experimentalLegacy) { mutable.value = s.copy(progress = it) }
                 if (info.profileKey != null) updateProfiles { remember(info) }
-                val backupReady = info.canUseDirectoryWorkflows()
+                val backupReady = info.canUseDirectoryWorkflows(s.prefs.experimentalLegacy)
                 val next = setupDestination?.takeIf { backupReady }
                 setupDestination = null
                 mutable.value = s.copy(info = info, progress = null, stage = null,

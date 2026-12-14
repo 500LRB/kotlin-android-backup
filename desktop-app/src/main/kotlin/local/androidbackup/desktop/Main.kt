@@ -32,7 +32,8 @@ fun main() {
             val scope = rememberCoroutineScope()
             val workspace = remember {
                 Workspace(scope, loaded.getOrDefault(Preferences()), if (loaded.isFailure) "Could not load saved preferences." else null,
-                    discovery::find, { AndroidBridge(it, runner) }, { withContext(Dispatchers.IO) { settings.save(it) } }, profiles = profiles)
+                    discovery::find, { AndroidBridge(it, runner) }, { withContext(Dispatchers.IO) { settings.save(it) } }, profiles = profiles,
+                    tools = ManagedTools(appDir.resolve("platform-tools"), windows, discovery))
             }
             val screen by workspace.state.collectAsState()
             val inspected = screen.info
@@ -53,7 +54,7 @@ fun main() {
                     if (chooser.showOpenDialog(window) == javax.swing.JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null
                 }
                 LaunchedEffect(screen.page) { if (screen.page == Page.BACKUP) backupStarted = true }
-                if (inspected != null && inspected.canUseDirectoryWorkflows() && user != null && installation != null) {
+                if (inspected != null && inspected.canUseDirectoryWorkflows(screen.prefs.experimentalLegacy) && user != null && installation != null) {
                     val legacy = inspected.fields["API level"]?.toIntOrNull().allowsLegacyQueries(screen.prefs.experimentalLegacy)
                     val engine = remember { local.androidbackup.restore.RestoreEngine(inspected, user, installation, runner, legacy) }
                     val restore = remember { RestoreWizard() }
@@ -65,23 +66,26 @@ fun main() {
                             workspace.dispatch(action, transferBusy)
                         }
                         DesktopScreen(screen, dispatch, browse, {
-                            if (screen.rebooting) Detail("Wait for the reboot request to finish.")
+                            if (legacy) Notice("Experimental backup and restore • Device support is untested and may fail.")
+                            if (screen.toolsProgress != null || screen.wirelessBusy) Detail("Wait for the active setup operation to finish.")
+                            else if (screen.rebooting) Detail("Wait for the reboot request to finish.")
                             else if (restoring) restore.Body(engine, scope, pickDirectory, enabled = !backupBusy)
                             else if (restore.busy) Detail("A restore operation is in progress.")
                             else backupBody()
                         }, when {
                             backingUp -> backupBar
-                            restore.busy || restoring -> ({ restore.Bar(engine, scope, !backupBusy && !screen.rebooting) { send(Action.Navigate(Page.OVERVIEW)) } })
-                            screen.page == Page.BACKUP && screen.stage == null && !screen.rebooting -> backupBar
+                            restore.busy || restoring -> ({ restore.Bar(engine, scope, !backupBusy && !screen.rebooting && screen.toolsProgress == null && !screen.wirelessBusy) { send(Action.Navigate(Page.OVERVIEW)) } })
+                            screen.page == Page.BACKUP && screen.stage == null && !screen.rebooting && screen.toolsProgress == null && !screen.wirelessBusy -> backupBar
                             else -> null
                         }, transferBusy)
                     }
                     if (backupStarted) {
                         val large = screen.prefs.allowLargeBackups
                         val fast = screen.prefs.fastBackup
-                        key(large, fast) {
+                        key(large, fast, screen.prefs.exclusions) {
                             val flow = remember {
-                                val source = local.androidbackup.backup.BackupSource(inspected.target, user, installation, runner, legacy, large)
+                                val source = local.androidbackup.backup.BackupSource(inspected.target, user, installation, runner, legacy, large, inspected.fields["API level"]?.toIntOrNull(), inspected.fields["Legacy storage"],
+                                    local.androidbackup.backup.Exclusions(screen.prefs.exclusions))
                                 BackupWorkflow(source, inspected, large, fast, profiles)
                             }
                             BackupContent(flow, {
@@ -94,7 +98,7 @@ fun main() {
                     DesktopScreen(screen, send, browse, {
                         Detail(when {
                             inspected?.fields?.get("API level")?.toIntOrNull()?.let { it < 23 } == true ->
-                                "Directory backup and restore require Android 6.0 or newer. Earlier devices support experimental inspection only."
+                                "Directory backup and restore require Android 6.0 or newer. Experimental operation requires API 8+, opt-in and a confirmed current profile."
                             inspected != null -> "Could not verify the current Android profile. Inspect again to continue."
                             else -> "Inspect an authorized device to continue."
                         })

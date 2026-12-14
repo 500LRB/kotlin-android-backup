@@ -137,9 +137,10 @@ class RestoreEngine(
     private val usableStagingSpace: (Path) -> Long = { Files.getFileStore(it).usableSpace },
 ) {
     private val source =
-        BackupSource(inspection.target, user, installation, runner, experimentalLegacyProfile)
+        BackupSource(inspection.target, user, installation, runner, experimentalLegacyProfile,
+            api = inspection.fields["API level"]?.toIntOrNull(), legacyRoot = inspection.fields["Legacy storage"])
     private val prefix = listOf("-t", inspection.target.transportId.toString())
-    private val root = "/storage/emulated/$user"
+    private val root = source.root
     // A fresh digest of installed code is required each time. Only the verifier result for
     // those exact bytes is reusable, including across review and execution.
     private val installedSigners = Collections.synchronizedMap(
@@ -171,7 +172,7 @@ class RestoreEngine(
     }
 
     private suspend fun digest(path: String): String =
-        shell("sha256sum", "<", quote(path)).substringBefore(' ').also {
+        source.sourceDigest(path).also {
             require(it.matches(Regex("[0-9a-f]{64}")))
         }
 
@@ -195,13 +196,21 @@ class RestoreEngine(
             val api =
                 inspection.fields["API level"]?.toIntOrNull()
                     ?: return blocked(item, "Target API level unknown.")
+            if (api < 23 && (!experimentalLegacyProfile || api < 8))
+                return blocked(item, "Experimental Android support is required (API 8+).")
+            if (api < 21 && item.parts.size > 1) return blocked(item, "Split APKs require Android 5 or later.")
+            if (api < 23) {
+                val help = shell("pm", "help")
+                if (!help.contains("install") || (source.userArguments.isNotEmpty() && !help.contains("--user")))
+                    return blocked(item, "Cannot confirm profile-scoped package installation.")
+            }
             if (apk.minSdk > api)
                 return blocked(item, "Android API level is too low.")
             val abis = inspection.fields["CPU ABIs"]?.split(',')?.map(String::trim)
             if (item.abi != null && item.abi !in abis.orEmpty())
                 return blocked(item, "Target ABI is incompatible or unknown.")
             val packages =
-                shell("pm", "list", "packages", "--user", user.toString(), item.id)
+                shell("pm", "list", "packages", *source.userArguments.toTypedArray(), item.id)
                     .lineSequence()
                     .filter(String::isNotBlank)
                     .toList()
@@ -241,6 +250,18 @@ class RestoreEngine(
                 listOf(Decision.SKIP, Decision.REPLACE),
                 hashes.joinToString(),
             )
+        }
+        val api = inspection.fields["API level"]?.toIntOrNull()
+        if (api != null && api < 23) {
+            if (!experimentalLegacyProfile || api < 8) return blocked(item, "Experimental Android support is required (API 8+).")
+            if (item.kind == Kind.FILE) {
+                val help = shell("mv", "--help")
+                if (!Regex("""-[a-zA-Z]*n""").containsMatchIn(help))
+                    return blocked(item, "Cannot confirm safe no-overwrite move support.")
+                val empty = shell("sha256sum", "<", "/dev/null").substringBefore(' ')
+                if (empty != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+                    return blocked(item, "Legacy file restore requires a working device SHA-256 command.")
+            }
         }
         return assessSharedPath(item)
     }
@@ -538,7 +559,7 @@ class RestoreEngine(
                                     if (item.parts.size == 1) "install" else "install-multiple"
                                 )
                             if (decision == Decision.REPLACE) args += "-r"
-                            args += listOf("--user", user.toString())
+                            args += source.userArguments
                             args += item.parts.map { it.file.toString() }
                             require(
                                 adb(*args.toTypedArray()).lines().any { it.trim() == "Success" }

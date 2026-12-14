@@ -101,6 +101,17 @@ private fun BackupPlan.content() = buildJsonObject {
     )
 }
 
+internal fun BackupPlan.stagingKey(content: JsonObject = content()): String =
+    MessageDigest.getInstance("SHA-256")
+        .apply {
+            update(serial.toByteArray())
+            update(0)
+            update(JsonObject(content - "device").toString().toByteArray())
+            update(0)
+            update(device["Build fingerprint"].orEmpty().toByteArray())
+        }
+        .hex()
+
 private fun objectName(i: Int, j: Int, c: Capture) =
     "item-$i-$j" + if (c.choice.category.endsWith("apps")) ".apk" else ".bin"
 
@@ -215,6 +226,7 @@ class DirectoryBackup internal constructor(
                 plan.items.isNotEmpty() &&
                     plan.items.all { it.parts.isNotEmpty() || it.directories.isNotEmpty() }
             )
+            checkVolumeDestinations(plan.items)
             val root = destination.toRealPath()
             require(Files.isDirectory(root))
             val content = plan.content()
@@ -226,16 +238,8 @@ class DirectoryBackup internal constructor(
                 }
             }
             val minimumManifestBytes = manifestBytes(content).size.toLong()
-            val key =
-                MessageDigest.getInstance("SHA-256")
-                    .apply {
-                        update(plan.serial.toByteArray())
-                        update(0)
-                        update(JsonObject(content - "device").toString().toByteArray())
-                        update(0)
-                        update(plan.device["Build fingerprint"].orEmpty().toByteArray())
-                    }
-                    .hex()
+            val key = plan.stagingKey(content)
+            val selection = plan.recoverySelection()
             val cache = root.resolve(".incomplete-$key")
             try {
                 Files.createDirectory(cache)
@@ -285,6 +289,7 @@ class DirectoryBackup internal constructor(
                                             put("status", state)
                                             put("planSha256", key)
                                             put("payloadCount", count)
+                                            if (selection != null && !state.startsWith("Committed")) put("selection", selection)
                                             put("completedThisRun", completed)
                                         }
                                         .toString(),
@@ -354,6 +359,7 @@ class DirectoryBackup internal constructor(
                             }
                             val collected = mutableMapOf<Int, AppPreview>()
                             var thumbnailBudget = MAX_THUMBNAILS
+                            var previewMissing = false
                             for ((i, c) in plan.items.withIndex()) {
                                 currentItem = c.choice.id
                                 val packageSigners = mutableSetOf<List<String>>()
@@ -491,12 +497,19 @@ class DirectoryBackup internal constructor(
                                         throw cancelled
                                     } catch (_: Exception) {
                                         null // Presentation failures cannot invalidate a verified APK set.
-                                    } ?: continue
+                                    }
+                                    if (preview == null) {
+                                        previewMissing = true
+                                        continue
+                                    }
                                     val size = preview.png?.size ?: 0
                                     if (size <= thumbnailBudget) {
                                         collected[i] = preview
                                         thumbnailBudget -= size
-                                    } else if (preview.label != null) collected[i] = AppPreview(preview.label, null)
+                                    } else {
+                                        previewMissing = true
+                                        if (preview.label != null) collected[i] = AppPreview(preview.label, null)
+                                    }
                                 }
                             }
                             var metadataRechecks = 0
@@ -544,10 +557,20 @@ class DirectoryBackup internal constructor(
                                                 ),
                                         )
                                 )
-                            val finalManifest = if (collected.isEmpty()) manifest else addPreviews(
-                                manifest, manifestLimit - manifestBytes(manifest).size,
+                            var finalManifest = if (collected.isEmpty()) manifest else addPreviews(
+                                manifest, manifestLimit - manifestBytes(manifest).size - 128,
                                 collected, output, created, sync,
-                            )
+                            ) { previewMissing = true }
+                            if (previewMissing) {
+                                warnings += "Some optional app previews were omitted."
+                                // A nearly full payload-only manifest may have no space for a warning.
+                                if (manifestBytes(finalManifest).size <= manifestLimit - 128) {
+                                    finalManifest = JsonObject(finalManifest + mapOf(
+                                        "warnings" to JsonArray(warnings.map(::JsonPrimitive)),
+                                        "result" to JsonPrimitive("Completed with warnings"),
+                                    ))
+                                }
+                            }
                             val file = output.resolve("manifest.json")
                             created.add(file)
                             Files.write(

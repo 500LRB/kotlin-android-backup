@@ -82,7 +82,7 @@ class InspectionTest {
         val info = phone.bridge().inspect(target, false, experimentalLegacy = true) {}
         assertEquals("10", info.fields["Current user"])
         assertEquals("armeabi-v7a, armeabi", info.fields["CPU ABIs"])
-        assertTrue(info.warnings.any { it.contains("inspection only") })
+        assertTrue(info.warnings.any { it.contains("Experimental backup and restore") })
         phone.api = "23"
         phone.legacyUserReport = "mCurrentUser=10\nmCurrentUser=11"
         assertNull(phone.bridge().inspect(target, false, experimentalLegacy = true) {}.fields["Current user"])
