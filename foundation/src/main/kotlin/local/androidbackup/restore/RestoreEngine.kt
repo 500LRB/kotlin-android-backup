@@ -30,6 +30,8 @@ data class Assessment(
     val reason: String,
     val options: List<Decision>,
     val observed: String = "",
+    val interactiveMove: Boolean = false,
+    val hostReadback: Boolean = false,
 )
 
 data class RestoreProgress(
@@ -128,6 +130,14 @@ private fun apkSetIdentity(item: RestoreItem): ApkIdentity {
 private val touchTime = DateTimeFormatter.ofPattern("uuuuMMddHHmm.ss", Locale.ROOT).withZone(ZoneOffset.UTC)
 private val touchStampPattern = Regex("[0-9]{12}\\.[0-9]{2}")
 
+internal fun supportsLegacyInstall(help: String, scoped: Boolean, splits: Boolean): Boolean {
+    fun usage(command: String) = Regex("""(?m)^[ \t]*(?:usage: )?pm $command[ \t]+(.+)$""")
+        .find(help)?.groupValues?.get(1)
+    val args = usage(if (splits) "install-create" else "install") ?: return false
+    if (scoped && !Regex("""(?:^|[\s\[])--user\s+""").containsMatchIn(args)) return false
+    return !splits || (usage("install-write") != null && usage("install-commit") != null)
+}
+
 class RestoreEngine(
     val inspection: Inspection,
     val user: Int,
@@ -171,12 +181,13 @@ class RestoreEngine(
             }
     }
 
-    private suspend fun digest(path: String): String =
-        source.sourceDigest(path).also {
+    private suspend fun digest(path: String, hostReadback: Boolean): String =
+        (if (hostReadback) source.readbackDigest(path) else source.sourceDigest(path)).also {
             require(it.matches(Regex("[0-9a-f]{64}")))
         }
 
     private suspend fun parents(relative: String, create: Boolean) {
+        source.validateStorage()
         require(canonical(root) == root) { "Target profile storage is unavailable." }
         var parent = root
         for (component in relative.split('/').dropLast(1)) {
@@ -201,7 +212,7 @@ class RestoreEngine(
             if (api < 21 && item.parts.size > 1) return blocked(item, "Split APKs require Android 5 or later.")
             if (api < 23) {
                 val help = shell("pm", "help")
-                if (!help.contains("install") || (source.userArguments.isNotEmpty() && !help.contains("--user")))
+                if (!supportsLegacyInstall(help, source.userArguments.isNotEmpty(), item.parts.size > 1))
                     return blocked(item, "Cannot confirm profile-scoped package installation.")
             }
             if (apk.minSdk > api)
@@ -255,12 +266,23 @@ class RestoreEngine(
         if (api != null && api < 23) {
             if (!experimentalLegacyProfile || api < 8) return blocked(item, "Experimental Android support is required (API 8+).")
             if (item.kind == Kind.FILE) {
-                val help = shell("mv", "--help")
-                if (!Regex("""-[a-zA-Z]*n""").containsMatchIn(help))
+                val usage = runner.execute(Command(installation.path, prefix + listOf("shell", "mv", "--help")))
+                val flags = Regex("""(?m)^[ \t]*(?:usage: )?mv \[-([a-zA-Z]+)]""")
+                    .find(usage.out + "\n" + usage.err)?.groupValues?.get(1).orEmpty()
+                if ('n' !in flags && 'i' !in flags)
                     return blocked(item, "Cannot confirm safe no-overwrite move support.")
-                val empty = shell("sha256sum", "<", "/dev/null").substringBefore(' ')
-                if (empty != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
-                    return blocked(item, "Legacy file restore requires a working device SHA-256 command.")
+                val probe = runner.execute(Command(installation.path, prefix + listOf("shell", "sha256sum", "<", "/dev/null")))
+                val readback = probe.exit != 0 || probe.out.trim().substringBefore(' ') !=
+                    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                if (readback) {
+                    if (item.parts.single().part.size !in 0..MAX_READBACK)
+                        return blocked(item, "Host SHA-256 readback is limited to 256 MiB per file.")
+                    val read = runner.execute(Command(installation.path,
+                        prefix + listOf("exec-out", "sh", "-c", legacyRead, "sh", "/dev/null")))
+                    if (read.exit != 0 || read.out != "ok" || read.err.isNotEmpty())
+                        return blocked(item, "Neither device SHA-256 nor a complete ADB readback is available.")
+                }
+                return assessSharedPath(item, readback).copy(interactiveMove = 'n' !in flags, hostReadback = readback)
             }
         }
         return assessSharedPath(item)
@@ -283,7 +305,7 @@ class RestoreEngine(
         }
     }
 
-    private suspend fun assessSharedPath(item: RestoreItem): Assessment {
+    private suspend fun assessSharedPath(item: RestoreItem, hostReadback: Boolean = false): Assessment {
         parents(item.id, false)
         val path = "$root/${item.id}"
         return when (state(path)) {
@@ -300,7 +322,7 @@ class RestoreEngine(
             "file" ->
                 if (item.kind != Kind.FILE) blocked(item, "Destination is a file.")
                 else {
-                    val hash = digest(path)
+                    val hash = digest(path, hostReadback)
                     if (hash == item.parts.single().part.hash)
                         blocked(item, "Identical file already present.")
                     else {
@@ -598,7 +620,7 @@ class RestoreEngine(
                                 require(state(temp) == "absent")
                                 adb("push", payload.file.toString(), temp)
                                 phase(ExecutionStatus.VERIFYING, "Verifying transfer")
-                                require(state(temp) == "file" && digest(temp) == payload.part.hash) {
+                                require(state(temp) == "file" && digest(temp, row.hostReadback) == payload.part.hash) {
                                     "Transferred bytes differ from backup."
                                 }
                                 source.validate()
@@ -610,7 +632,7 @@ class RestoreEngine(
                                     set
                                 }
                                 if (decision == Decision.REPLACE) {
-                                    require(state(path) == "file" && digest(path) == row.observed) {
+                                    require(state(path) == "file" && digest(path, row.hostReadback) == row.observed) {
                                         "Destination changed."
                                     }
                                     shell("mv", "-f", quote(temp), quote(path))
@@ -618,14 +640,16 @@ class RestoreEngine(
                                     require(state(path) == "absent") {
                                         "Destination already exists: $path"
                                     }
-                                    shell("mv", "-n", quote(temp), quote(path))
+                                    // Toolbox mv -i refuses a newly appeared destination on EOF.
+                                    if (row.interactiveMove) shell("mv", "-i", quote(temp), quote(path), "<", "/dev/null")
+                                    else shell("mv", "-n", quote(temp), quote(path))
                                     require(state(temp) == "absent") {
                                         "Destination appeared during restore."
                                     }
                                 }
                                 phase(ExecutionStatus.VERIFYING, "Verifying restored file")
                                 require(
-                                    state(path) == "file" && digest(path) == payload.part.hash
+                                    state(path) == "file" && digest(path, row.hostReadback) == payload.part.hash
                                 ) {
                                     "Restored file differs from backup."
                                 }

@@ -131,10 +131,9 @@ class AndroidBridge(private val installation: Installation, private val runner: 
         fields["Visible user IDs"] = optional("User list", "pm", "list", "users")?.let {
             Regex("""UserInfo\{(\d+):""").findAll(it).map { m -> m.groupValues[1] }.distinct().joinToString(", ").ifEmpty { null }
         }
-        if (legacy && api in 8..16 && user == 0) {
-            val root = try { resolveDevicePath("'/sdcard'", true) { args -> shell(*args.toTypedArray()) } }
+        if (legacy && api != null && api in 8..22 && user == 0) {
+            fields["Legacy storage"] = try { legacyPrimary(api) { args -> shell(*args.toTypedArray()) } }
             catch (_: AdbFailure) { null }
-            fields["Legacy storage"] = root?.takeIf { it in legacyStorageRoots }
         }
         val count = user?.let {
             val reply = if (legacy && api in 8..16 && it == 0) shell("pm", "list", "packages")
@@ -155,7 +154,10 @@ class AndroidBridge(private val installation: Installation, private val runner: 
         val features = command(target, listOf("features"))
         fields["ADB features"] = if (features.exit == 0) clean(features.out.trim().lines().joinToString(", ")) else null
         step(if (checkExistingRoot) "Checking existing root • approval may be pending" else "Checking shell privileges", 4)
-        val uid = clean(optional("Shell identity", "id", "-u"))
+        val identity = clean(optional("Shell identity", "id", "-u"))
+        val uid = if (legacy && identity != null && identity.startsWith("uid="))
+            Regex("""^uid=(\d+)\(""").find(identity)?.groupValues?.get(1)
+        else identity
         val root = when {
             uid == "0" -> RootState.SHELL
             uid?.toIntOrNull() == null -> RootState.UNKNOWN
