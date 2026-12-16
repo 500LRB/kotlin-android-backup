@@ -2,7 +2,7 @@
 
 ## 2026-12-15 · CI verification
 
-Pull-request builds retain per-platform test reports and add a separate disposable API 22 AVD check for `LegacyAvdTest`, including an explicit check that JUnit did not skip the test. The main-branch packaging workflow now tests the actual merged code on each target before packaging. Hosted execution of the new configuration must pass before considering CI emulator coverage validated; physical devices and modern Android hardware remain untested. Branch protection is a repository setting, not enforced by this workflow.
+Pull-request builds retain per-platform JUnit XML and HTML test reports. Main-branch packaging runs the build and tests for each platform on the merged code before generating packages. The experimental API 22 integration test remains opt-in; regular CI requires no emulator. Hosted execution of the revised workflows is required to confirm their behavior.
 
 ## 2026-12-14 · Device validation (#32, partial)
 
