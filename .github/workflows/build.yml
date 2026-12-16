@@ -67,8 +67,21 @@ jobs:
       - name: Install disposable Android emulator
         shell: bash
         run: |
-          sdkmanager --install 'platform-tools' 'emulator' 'system-images;android-22;default;x86'
+          # Some hosted images do not expose the SDK on PATH. Provision our own verified tools.
+          export ANDROID_HOME="$RUNNER_TEMP/android-sdk"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          archive="$RUNNER_TEMP/android-command-line-tools.zip"
+          curl --fail --location --retry 3 --output "$archive" \
+            https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip
+          echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $archive" | sha256sum --check
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          unzip -q "$archive" -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          sdkmanager --licenses < <(yes)
+          sdkmanager --install --include_obsolete 'platform-tools' 'emulator' 'system-images;android-22;default;x86'
           echo no | avdmanager create avd -f -n ci-api22 -k 'system-images;android-22;default;x86' -c 128M
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$ANDROID_HOME" "$ANDROID_HOME" >> "$GITHUB_ENV"
 
       - name: Run legacy backup and restore on the emulator
         shell: bash
