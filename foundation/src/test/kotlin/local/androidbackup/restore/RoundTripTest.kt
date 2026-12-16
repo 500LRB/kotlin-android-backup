@@ -74,6 +74,10 @@ class RoundTripTest {
         var currentUser = "0"
         var installed = false
         var damagePush = false
+        var hasSha = true
+        var probe = "ok"
+        var moveHelp = "mv [-fn]"
+        var race = false
         var rejectTimestamp = false
         var timestampWrites = 0
         var signerPulls = 0
@@ -108,6 +112,7 @@ class RoundTripTest {
                         "Success"
                     }
                     "exec-out" -> {
+                        if (a.last() == "/dev/null") return Reply(0, probe, "")
                         signerPulls++
                         Files.write(requireNotNull(request.transfer).file, files.getValue(a.last()))
                         ""
@@ -148,10 +153,15 @@ class RoundTripTest {
                                 ""
                             }
                             "mv" -> {
-                                if ("--help" in a) return Reply(0, "mv [-fn]", "")
+                                if ("--help" in a) return Reply(0, moveHelp, "")
+                                if ("-i" in a) assertEquals(listOf("<", "/dev/null"), a.takeLast(2))
                                 writes++
-                                val from = path(a[a.lastIndex - 1])
-                                val to = path(a.last())
+                                val from = path(a[3])
+                                val to = path(a[4])
+                                if (race && "-i" in a) {
+                                    files[to] = "appeared".toByteArray()
+                                    return Reply(0, "overwrite?", "")
+                                }
                                 files[to] = files.remove(from)!!
                                 times.remove(from)?.let { times[to] = it }
                                 ""
@@ -160,7 +170,7 @@ class RoundTripTest {
                                 files.remove(path(a.last()))
                                 ""
                             }
-                            "sha256sum" -> hash(if (a.last() == "/dev/null") byteArrayOf() else files.getValue(path(a.last()))) + "  -"
+                            "sha256sum" -> if (!hasSha) "sha256sum: not found" else hash(if (a.last() == "/dev/null") byteArrayOf() else files.getValue(path(a.last()))) + "  -"
                             "stat" -> if (a[3] == "'%Y'") times[path(a.last())]?.toString().orEmpty()
                                 else "${files.getValue(path(a.last())).size} 123"
                             "TZ=UTC0" -> {
@@ -173,6 +183,7 @@ class RoundTripTest {
                             }
                             "test" -> ""
                             else -> {
+                                if (a[1].endsWith("&& echo regular")) return Reply(0, "regular", "")
                                 check(a[1].startsWith("if [ -L "))
                                 val target =
                                     path(a[1].substringAfter("if [ -L ").substringBefore(" ];"))
@@ -218,6 +229,53 @@ class RoundTripTest {
         assertTrue("/storage/emulated/0/Documents/empty" in target.dirs)
         assertTrue("Verifying installed APKs" in phases && "Verifying restored file" in phases)
         assertEquals(3, results.count { it.outcome == "Verified" })
+    }
+
+    @Test
+    fun legacyMoveAndReadbackAreProbedBeforeWritesAndNeverClobberNewFiles() = runBlocking {
+        val file = importDirectory(backup()).items.single { it.kind == Kind.FILE }
+        val target = Target().apply {
+            hasSha = false
+            moveHelp = "usage: mv [-fiv] source target"
+        }
+        val engine = target.engine("22", legacy = true)
+        suspend fun review() = engine.review(listOf(file)) {}.single()
+        target.probe = "incomplete"
+        assertEquals(listOf(Decision.SKIP), review().options)
+        target.probe = "ok"
+        target.moveHelp = "mv: unknown option -n"
+        assertEquals(listOf(Decision.SKIP), review().options)
+        target.moveHelp = "usage: mv [-fiv] source target"
+        val plan = listOf(review())
+        assertTrue(plan.single().interactiveMove)
+        assertTrue(plan.single().hostReadback)
+        assertEquals(0, target.writes)
+        suspend fun execute() = engine.execute(plan, mapOf(file.id to Decision.RESTORE), {}, {})
+        target.damagePush = true
+        assertTrue(runCatching { execute() }.isFailure)
+        assertTrue(target.files.isEmpty())
+        target.damagePush = false
+        target.race = true
+        assertTrue(runCatching { execute() }.isFailure)
+        assertArrayEquals("appeared".toByteArray(), target.files.getValue(document))
+        target.race = false
+        val conflict = review()
+        assertTrue(Decision.BOTH in conflict.options)
+        engine.execute(listOf(conflict), mapOf(file.id to Decision.BOTH), {}, {})
+        assertArrayEquals(body, target.files.getValue("$document.restored"))
+        assertArrayEquals("appeared".toByteArray(), target.files.getValue(document))
+    }
+
+    @Test
+    fun packageHelpMustAdvertiseScopeOnTheActualInstallCommand() {
+        val help = "pm install [-lrtsfd] [PATH]\npm uninstall [-k] [--user USER_ID] PACKAGE"
+        assertFalse(supportsLegacyInstall(help, scoped = true, splits = false))
+        assertTrue(supportsLegacyInstall(help, scoped = false, splits = false))
+        val scoped = "usage: pm install [--user USER_ID] [PATH]\npm install-create [--user USER_ID]"
+        assertTrue(supportsLegacyInstall(scoped, scoped = true, splits = false))
+        assertFalse(supportsLegacyInstall(scoped, scoped = true, splits = true))
+        assertTrue(supportsLegacyInstall("$scoped\npm install-write SESSION_ID SPLIT\npm install-commit SESSION_ID",
+            scoped = true, splits = true))
     }
 
     @Test

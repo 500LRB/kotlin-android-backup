@@ -2,6 +2,7 @@ package local.androidbackup.backup
 
 import java.nio.file.Path
 import java.nio.file.Files
+import local.androidbackup.device.legacyPrimary
 import local.androidbackup.device.legacyStorageRoots
 import local.androidbackup.adb.*
 import local.androidbackup.core.DeviceSession
@@ -75,7 +76,7 @@ class BackupSource(
     // Never remove --user on multi-user Android, even if a vendor pm rejects it.
     private val ownerOnly = experimentalLegacyProfile && api in 8..16 && user == 0
     internal val userArguments = if (ownerOnly) emptyList() else listOf("--user", user.toString())
-    internal val root = legacyRoot?.takeIf { ownerOnly && it in legacyStorageRoots }
+    internal val root = legacyRoot?.takeIf { experimentalLegacyProfile && user == 0 && api in 8..22 && it in legacyStorageRoots }
         ?: "/storage/emulated/$user"
     val folders = publicFolders
 
@@ -91,6 +92,8 @@ class BackupSource(
     )
 
     suspend fun validate() {
+        if (api != null && api < 23 && (!experimentalLegacyProfile || api < 8))
+            throw AdbFailure("Experimental Android support is required (API 8+).")
         if (
             !parseInventory(host(listOf("devices", "-l"))).contains(session) ||
                 host(prefix + "get-serialno") != session.serial ||
@@ -99,6 +102,14 @@ class BackupSource(
                 } != user
         )
             throw SessionLost()
+    }
+
+    internal suspend fun validateStorage() {
+        if (root !in legacyStorageRoots || ownerOnly) return
+        val current = legacyPrimary(requireNotNull(api)) { args ->
+            runner.execute(Command(installation.path, prefix + "shell" + args))
+        }
+        require(current == root) { "Legacy primary storage is unavailable or its owner changed." }
     }
 
     suspend fun inventory(category: String): List<Choice> {
@@ -121,6 +132,7 @@ class BackupSource(
             return choices
         }
         if (category in folders) {
+            validateStorage()
             val dir = "$root/$category"
             return if (excluded(dir)) emptyList() else sharedEntries(dir, category).choices
         }
@@ -148,7 +160,9 @@ class BackupSource(
         val q = quote(dir)
         if (canonical(q) != dir) throw AdbFailure("Selected folder is unavailable or is a link.")
         for (kind in listOf("d", "f")) {
-            val args = listOf("shell", "find", q, "-type", kind, "-print0")
+            val toolbox = experimentalLegacyProfile && api in 8..22
+            val args = if (toolbox) listOf("exec-out", "sh", "-c", legacyListing, "sh", dir, kind)
+                else listOf("shell", "find", q, "-type", kind, "-print0")
             val reply = try {
                 runner.execute(Command(installation.path, prefix + args, timeoutMs = 60_000,
                     stdoutLimit = listingLimit(allowLargeBackups), strictStdoutUtf8 = true))
@@ -157,9 +171,13 @@ class BackupSource(
                     else "Folder listing exceeds the ADB output limit. Enable Allow large backups or select a smaller folder.")
             }
             reply.checked()
-            if (reply.out.isNotEmpty() && !reply.out.endsWith('\u0000'))
+            val listing = if (toolbox) {
+                require(reply.out.endsWith("ok")) { "Cannot confirm a complete legacy folder listing." }
+                reply.out.dropLast(2)
+            } else reply.out
+            if (listing.isNotEmpty() && !listing.endsWith('\u0000'))
                 throw AdbFailure("Incomplete file listing.")
-            for (path in reply.out.splitToSequence('\u0000').filter(String::isNotEmpty)) {
+            for (path in listing.splitToSequence('\u0000').filter(String::isNotEmpty)) {
                 require(path == dir || path.startsWith("$dir/")) {
                     "Unexpected path outside the selected folder."
                 }
@@ -197,6 +215,7 @@ class BackupSource(
                 item.id.split('/').none { it.startsWith('.') || it.equals("cache", true) } &&
                     safePath(item.id)
             )
+            if (item.category != REMOVABLE) validateStorage()
             require(!excluded(item.id)) { "Selected item is excluded by the current patterns." }
             if (item.directory) {
                 val entries = sharedEntries(item.id, item.category)
@@ -208,14 +227,23 @@ class BackupSource(
         } else {
             require(item.category in setOf("User apps", "System apps"))
             checkPackage(item.id)
-            val output = shell("pm", "path", *userArguments.toTypedArray(), item.id)
-            paths =
+            val query = runner.execute(Command(installation.path,
+                prefix + listOf("shell", "pm", "path") + userArguments + item.id, timeoutMs = 15_000))
+            val metadata = shell("dumpsys", "package", item.id)
+            val output = query.out.trim()
+            paths = if (experimentalLegacyProfile && api != null && api in 8..22 &&
+                (query.exit != 0 || !output.startsWith("package:"))) {
+                val listing = shell("pm", "list", "packages", "-f", *userArguments.toTypedArray(), item.id)
+                listOf(legacyPackagePath(listing, item.id, user, metadata, api))
+            } else {
+                query.checked()
                 output.lines().map {
                     require(it.startsWith("package:") && it.endsWith(".apk")) {
                         "Incomplete APK path listing for ${item.id}"
                     }
                     it.removePrefix("package:")
                 }
+            }
             require(paths.distinct().size == paths.size && paths.isNotEmpty())
             if (experimentalLegacyProfile && api in 8..20)
                 require(paths.size == 1) { "Unexpected split APKs on a pre-Lollipop device." }
@@ -238,7 +266,6 @@ class BackupSource(
             ) {
                 "Package manager reported an unrecognized APK installation location."
             }
-            val metadata = shell("dumpsys", "package", item.id)
             fun field(key: String) =
                 metadata
                     .lineSequence()
@@ -249,6 +276,11 @@ class BackupSource(
             name = field("versionName")
             abi = field("primaryCpuAbi")
             splits = field("splits")?.removeSurrounding("[", "]")?.split(",")?.map(String::trim)
+            if (experimentalLegacyProfile && api in 21..22) {
+                require(splits != null && "base" in splits && splits.distinct().size == splits.size) {
+                    "Cannot confirm the complete split APK set."
+                }
+            }
             require(splits == null || splits.size == paths.size) {
                 "Package manager reported missing APK components."
             }
@@ -264,11 +296,7 @@ class BackupSource(
                     throw AdbFailure("Source is a link or cannot be resolved: $path")
                 if (experimentalLegacyProfile) {
                     require(shell("[ -f $q ] && echo regular") == "regular") { "Cannot verify regular file." }
-                    val stat = runner.execute(Command(installation.path, prefix + listOf("shell", "stat", "-c", "'%s %Y'", q)))
-                    if (stat.exit == 0 && stat.out.trim().matches(Regex("[0-9]+ -?[0-9]+"))) stat.out.trim()
-                    else shell("wc", "-c", "<", q).trim().also {
-                        require(it.toLongOrNull() != null) { "Neither stat nor wc could verify file size." }
-                    }
+                    legacyStat(path)
                 } else {
                     shell("test", "-f", q)
                     shell("stat", "-c", "'%s %Y'", q)
@@ -317,6 +345,16 @@ class BackupSource(
         return reply.out.trim().substringBefore(' ').takeIf { reply.exit == 0 && it.matches(Regex("[0-9a-f]{64}")) }
     }
 
+    private suspend fun legacyStat(path: String): String {
+        val q = quote(path)
+        suspend fun probe(vararg args: String) =
+            runner.execute(Command(installation.path, prefix + "shell" + args)).takeIf { it.exit == 0 }?.out
+        probe("stat", "-c", "'%s %Y'", q)?.trim()?.takeIf { it.matches(Regex("[0-9]+ -?[0-9]+")) }?.let { return it }
+        probe("wc", "-c", "<", q)?.trim()?.takeIf { it.toLongOrNull() != null }?.let { return it }
+        return probe("ls", "-ln", q)?.let { toolboxSize(it, path) }
+            ?: throw AdbFailure("Cannot confirm file size with stat, wc or numeric toolbox ls.")
+    }
+
     internal suspend fun sourceDigest(path: String, size: Long? = null): String {
         require(safePath(path))
         val command = prefix + listOf("shell", "sha256sum", "<", quote(path))
@@ -325,12 +363,17 @@ class BackupSource(
         val hash = reply.out.trim().substringBefore(' ')
         if (reply.exit == 0 && hash.matches(Regex("[0-9a-f]{64}"))) return hash
 
+        return readbackDigest(path, size)
+    }
+
+    internal suspend fun readbackDigest(path: String, size: Long? = null): String {
+        require(experimentalLegacyProfile && safePath(path))
         // A separate, size-bounded read replaces the missing device digest. Never
         // derive the expected hash from the staged backup or the push source.
         validate()
         require(canonical(quote(path)) == path) { "Unsafe legacy readback path." }
-        val length = size ?: shell("wc", "-c", "<", quote(path)).toLongOrNull()
-        require(length != null && length in 0..268435456) { "Legacy SHA-256 readback needs a known size up to 256 MiB." }
+        val length = size ?: legacyStat(path).substringBefore(' ').toLongOrNull()
+        require(length != null && length in 0..MAX_READBACK) { "Legacy SHA-256 readback needs a known size up to 256 MiB." }
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val temp = Files.createTempFile("legacy-readback-", ".tmp")
             try {
@@ -383,24 +426,28 @@ class BackupSource(
     /** One sequential copier per execution. Never carry validation across plans or retries. */
     fun batchCopier(): suspend (Part, Path, (Long) -> Unit) -> Unit = batchCopier(System::nanoTime)
 
+    private class TransferBatch(val checkedAt: Long) {
+        var remaining = 32
+        var mounted: Set<String>? = null
+    }
+
     internal fun batchCopier(clock: () -> Long): suspend (Part, Path, (Long) -> Unit) -> Unit {
-        var remaining = 0
-        var checkedAt = 0L
+        var batch: TransferBatch? = null
         return { part, file, progress ->
             if (experimentalLegacyProfile) copy(part, file, progress)
             else {
-                if (remaining == 0 || clock() - checkedAt >= 2_000_000_000L) {
+                // Only retain a window after a successful transfer. A failed validation,
+                // mount lookup or stream (including cancellation) always drops both checks.
+                val previous = batch
+                batch = null
+                val current = if (previous == null || previous.remaining == 0 ||
+                    clock() - previous.checkedAt >= 2_000_000_000L) {
                     validate()
-                    checkedAt = clock()
-                    remaining = 32
-                }
-                try {
-                    transfer(part.path, part.size, file, validated = true, progress = progress)
-                    remaining--
-                } catch (failure: Exception) {
-                    remaining = 0
-                    throw failure
-                }
+                    TransferBatch(clock())
+                } else previous
+                transfer(part.path, part.size, file, batch = current, progress = progress)
+                current.remaining--
+                batch = current
             }
         }
     }
@@ -416,13 +463,16 @@ class BackupSource(
         size: Long,
         file: Path,
         timeoutMs: Long = 900_000,
-        validated: Boolean = false,
+        batch: TransferBatch? = null,
         progress: (Long) -> Unit,
     ) {
         require(safePath(path) && size >= 0)
-        if (!validated) validate()
+        if (batch == null) validate()
+        if (path.startsWith("$root/")) validateStorage()
         if (path.startsWith("/storage/") && !path.startsWith("$root/")) {
-            require(removableVolume(path) in volumes()) { "Volume is no longer mounted for this profile." }
+            val volume = removableVolume(path)
+            val mounted = batch?.mounted ?: volumes().also { batch?.mounted = it }
+            require(volume in mounted) { "Volume is no longer mounted for this profile." }
         }
         if (experimentalLegacyProfile) {
             require(canonical(quote(path)) == path) { "Unsafe legacy transfer path." }
@@ -434,7 +484,7 @@ class BackupSource(
                     installation.path,
                     // ADB exec-out escapes arguments after the command on the host.
                     if (experimentalLegacyProfile) prefix + listOf("exec-out", "sh", "-c",
-                        "cat < \"\$1\" 2>/dev/null && printf ok", "sh", path)
+                        legacyRead, "sh", path)
                     else prefix + listOf("exec-out", "sh", "-c", checkedRead, "sh", user.toString(), path),
                     timeoutMs = timeoutMs,
                     transfer = FileTransfer(file, size, "ok", progress),

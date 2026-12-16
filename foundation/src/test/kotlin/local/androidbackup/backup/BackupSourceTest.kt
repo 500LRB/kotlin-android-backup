@@ -147,6 +147,55 @@ class BackupSourceTest {
     }
 
     @Test
+    fun toolboxListingNeedsCompletionAndOneExactNumericFileRow() = runBlocking {
+        val folder = file.substringBeforeLast('/')
+        var trailer = "ok"
+        val runner = CommandRunner { request ->
+            val args = request.args
+            if ("devices" !in args) assertEquals(listOf("-t", "7"), args.take(2))
+            Reply(0, when {
+                "devices" in args -> "List of devices attached\nphone device transport_id:7"
+                "get-serialno" in args -> "phone"
+                "get-current-user" in args -> "10"
+                "realpath" in args -> if (args.last().endsWith("Documents'")) folder else file
+                legacyListing in args -> {
+                    assertTrue(request.strictStdoutUtf8)
+                    assertEquals(folder, args[args.lastIndex - 1])
+                    if (args.last() == "d") "$folder\u0000$trailer" else "$file\u0000$folder/cache/x\u0000$trailer"
+                }
+                args.last().contains("echo regular") -> "regular"
+                "stat" in args || "wc" in args -> "not found"
+                "ls" in args -> "-rwxrwx--- 0 1028 6 2026-12-14 02:14 " + file.substringAfterLast('/') + "\r\n"
+                else -> error("Unexpected command $args")
+            }, "")
+        }
+        val source = BackupSource(DeviceSession("phone", 7), 10, Installation(Path.of("adb"), "1", null),
+            runner, experimentalLegacyProfile = true, api = 22)
+        val item = source.inventory("Documents").single { !it.directory }
+        assertEquals(FileInfo(file, 6, null), source.describe(item).files.single())
+        trailer = ""
+        assertTrue(runCatching { source.inventory("Documents") }.isFailure)
+        val row = "-rwxrwx--- 0 1028 6 2026-12-14 02:14 x"
+        assertNull(toolboxSize(row, file))
+        assertNull(toolboxSize("$row\n$row", "/x"))
+        assertNull(toolboxSize(row.replaceFirst('-', 'l'), "/x"))
+    }
+
+    @Test
+    fun legacyPackageFallbackRejectsOtherUsersUnknownOrIncompleteSplitsAndAmbiguousRows() {
+        val row = "package:/system/priv-app/Settings/Settings.apk=com.android.settings"
+        val metadata = "splits=[base]\nUser 0:  installed=true hidden=false"
+        fun parse(output: String = row, info: String = metadata) =
+            legacyPackagePath(output, "com.android.settings", 0, info, 22)
+        assertEquals("/system/priv-app/Settings/Settings.apk", parse())
+        assertThrows(IllegalArgumentException::class.java) { parse("$row\n$row") }
+        assertThrows(IllegalArgumentException::class.java) { parse("$row.extra") }
+        assertThrows(IllegalArgumentException::class.java) { parse(info = metadata.replace("0:", "10:")) }
+        assertThrows(IllegalArgumentException::class.java) { parse(info = metadata.replace("base", "base, config")) }
+        assertThrows(IllegalArgumentException::class.java) { parse(info = metadata.substringAfter('\n')) }
+    }
+
+    @Test
     fun execOutReceivesTheLiteralDevicePath() = runBlocking {
         for (path in listOf("/data/app/~~fixture/example.app-abc==/base.apk", file)) {
             val provider = source { args ->

@@ -38,7 +38,7 @@ On x64 Linux or Windows, Settings can download Google Platform Tools 37.0.3 afte
 
 In **Wireless debugging**, save or forget up to 16 connection addresses. Choose an address and press **Connect** to reconnect. For older devices, inspect an authorized USB connection first. Enable legacy TCP/IP only on a trusted private network. This restarts ADB on port 5555 without modern TLS pairing. Connect manually, reselect and inspect. Disable debugging when finished.
 
-**Experimental legacy Android support** in Settings enables best-effort operations before Android 6.0. Compatibility is untested and success is not guaranteed. [Requirements and limits](docs/COMPATIBILITY.md#experimental-legacy-android)
+**Experimental legacy Android support** in Settings enables best-effort operations before Android 6.0. API 8–22 remain untested on hardware. Unsupported operations can fail or be skipped. [Requirements and limits](docs/COMPATIBILITY.md#experimental-legacy-android)
 
 To reboot an inspected device, open **Reboot device** on Overview, choose a mode and confirm the target. Available modes depend on the device. Select the device again after it reconnects.
 

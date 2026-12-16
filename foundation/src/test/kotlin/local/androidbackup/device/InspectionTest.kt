@@ -98,6 +98,49 @@ class InspectionTest {
         assertFalse(phone.commands.any { "activities" in it })
     }
 
+    @Test fun onlyExplicitUnambiguousLegacyProfileAndPrimaryMountAreAccepted() = runBlocking {
+        var activity = ""
+        var state = "User state[attributes:{id=0, currentUser=true, accessibilityEnabled=false}"
+        var max = 1
+        var users = "Users:\r\n\tUserInfo{0:Owner:13} running\r\n"
+        var mount = """
+            mVolumes:
+              StorageVolume:
+                  mStorageId=65537 mPath=/storage/sdcard mDescriptionId=17040807
+                  mPrimary=true mRemovable=false mEmulated=false
+                  mOwner=null mUuid=0000-0000
+                  mUserLabel=SDCARD mState=mounted
+                Current state: mounted
+        """.trimIndent()
+        suspend fun shell(args: List<String>) = Reply(0, when (args.joinToString(" ")) {
+            "am get-current-user" -> "usage: am"
+            "dumpsys activity activities" -> activity
+            "dumpsys accessibility" -> state
+            "realpath '/sdcard'" -> "/storage/sdcard"
+            "pm get-max-users" -> "Maximum supported users: $max"
+            "pm list users" -> users
+            "dumpsys mount" -> mount
+            else -> error("Unexpected query")
+        }, "")
+        assertNull(readCurrentUser(false, ::shell))
+        assertEquals(0, readCurrentUser(true, ::shell))
+        activity = "mCurrentUser=10\nmCurrentUser=11"
+        assertNull(readCurrentUser(true, ::shell))
+        activity = ""
+        state += "\n" + state.replace("id=0", "id=10")
+        assertNull(readCurrentUser(true, ::shell))
+        assertEquals("/storage/sdcard", legacyPrimary(22, ::shell))
+        max = 2
+        assertNull(legacyPrimary(22, ::shell))
+        max = 1
+        val original = users
+        users += "UserInfo{10:Work:30} running"
+        assertNull(legacyPrimary(22, ::shell))
+        users = original
+        mount = mount.replace("mState=mounted", "mState=removed")
+        assertNull(legacyPrimary(22, ::shell))
+    }
+
     @Test fun canonicalPathFallbackIsOptInAndPreservesTheReportedPath() = runBlocking {
         val calls = mutableListOf<List<String>>()
         suspend fun shell(args: List<String>): Reply {

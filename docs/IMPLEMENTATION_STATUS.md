@@ -1,5 +1,19 @@
 # Implementation status
 
+## 2026-12-14 · Device validation (#32, partial)
+
+The opt-in API 22 emulator test exercised inspection, directory backup, import and a Keep both restore over local ADB on Debian 13. Independent pulls confirmed both files. APK restore was blocked at signature verification. See [validation records and reproduction steps](COMPATIBILITY.md#android-validation-records-32). No designated phone or authorized hardware results were available. The real-device checklist item remains open.
+
+## 2026-12-14 · Experimental legacy operations (#29)
+
+Older builds can report the active user through the accessibility service, expose a single-owner primary mount and use toolbox commands for file enumeration, sizes and no-overwrite moves. Restore can verify staged and final content with independent host SHA-256 readback. Scoped package queries can recover a confirmed single APK. Installation checks the specific command for profile support. See [legacy limits](COMPATIBILITY.md#experimental-legacy-android). Hardware validation remains outstanding.
+
+## 2026-12-14 · Removable transfers (#35)
+
+The sequential copier queries mounted volumes only on the first removable file in each session validation window (32 files or two seconds). Each path must belong to that set. A failed transfer or validation discards the window. The per-selection mount checks, full source recheck, active-user and opened-file checks still apply. A mount change can take until the next window to be observed. Legacy and standalone copies still check each time.
+
+A fixed-clock fixture transferring 320 removable files measured 320 mount queries before and 10 after, reducing total host commands from 670 to 360. This measures command counts only. The 30 backup source, public storage and directory writer tests passed on Linux. Physical SD card performance remains unmeasured.
+
 ## 2026-12-13 · Directory backup and connectivity
 
 **#28** Optional preview failures now produce warnings. Older thumbnail hashes are ignored. Payload SHA-256, bounded PNG decoding and publication checks remain mandatory.
