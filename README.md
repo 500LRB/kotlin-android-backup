@@ -4,7 +4,7 @@ A Kotlin desktop application for inspecting authorized Android devices and backi
 
 ## Build and run
 
-Install a 64-bit JDK 21 and set `JAVA_HOME`. The wrapper downloads Gradle 9.9.3 on first use and checks the distribution’s SHA-256. Initial dependency resolution requires network access. The desktop build and tests work independently of the Android SDK and connected devices. A graphical desktop is required to open the application.
+Install a 64-bit JDK 21 and set `JAVA_HOME`. The wrapper downloads the pinned Gradle version on first use and checks the distribution’s SHA-256. Initial dependency resolution requires network access. The desktop build and tests work independently of the Android SDK and connected devices. A graphical desktop is required to open the application.
 
 | Task | Linux | Windows PowerShell |
 | --- | --- | --- |
@@ -23,7 +23,9 @@ Run packaging on the OS and architecture you want to distribute. Use a JDK 21 th
 
 The app directory and native installers are under `desktop-app/build/compose/binaries/main/`. The installers bundle a Java runtime. Fat JARs are under `desktop-app/build/compose/jars/` and include the app, dependencies and native libraries for the build platform. Run the JAR on the matching OS and architecture using `java -jar <file>.jar` with Java 21 or later.
 
-GitHub Actions runs **Desktop build** to compile and test pull requests on Linux and Windows. **Desktop packages** builds distribution packages on pushes to `main`, including merges.
+GitHub Actions runs **Desktop build** to compile and test the proposed merge on Linux and Windows, and separately exercises the opt-in API 22 backup/restore test on a disposable Linux-hosted emulator. That integration check fails if the test is skipped. Each job uploads its available JUnit XML and HTML test reports (and the emulator log for the API 22 job), including on failure. **Desktop packages** still runs only on pushes to `main`, including merges; each platform must pass `gradlew build` on the merged commit before its installers and fat JAR are generated.
+
+This emulator check covers the experimental API 22 fixture only; it does not establish physical-device or modern Android compatibility. To prevent merges with outdated or failed checks, configure required checks for `main` with the up-to-date branch requirement: `Build and test (linux-x64)`, `Build and test (windows-x64)`, and `Android API 22 integration test` (after its first successful run).
 
 In GitHub, open **Actions**, select a successful **Desktop packages** run and download the ZIP for your system from **Artifacts**. Linux x64 has `android-backup-linux-x64-deb` and `android-backup-linux-x64-jar`. Windows x64 has `android-backup-windows-x64-msi` and `android-backup-windows-x64-jar`. Extract the ZIP before running the installer or JAR. [Compatibility matrix](docs/COMPATIBILITY.md)
 

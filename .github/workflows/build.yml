@@ -14,6 +14,7 @@ jobs:
           - runner: windows-2025
             platform: windows-x64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,3 +34,89 @@ jobs:
       - name: Build and test Windows
         if: runner.os == 'Windows'
         run: .\gradlew.bat build
+
+      - name: Upload test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-test-results-${{ matrix.platform }}
+          path: |
+            foundation/build/test-results/test/
+            foundation/build/reports/tests/test/
+            desktop-app/build/test-results/test/
+            desktop-app/build/reports/tests/test/
+          if-no-files-found: warn
+          retention-days: 14
+
+  legacy-avd:
+    name: Android API 22 integration test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          check-latest: true
+          architecture: x64
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Install disposable Android emulator
+        shell: bash
+        run: |
+          sdkmanager --install 'platform-tools' 'emulator' 'system-images;android-22;default;x86'
+          echo no | avdmanager create avd -f -n ci-api22 -k 'system-images;android-22;default;x86' -c 128M
+
+      - name: Run legacy backup and restore on the emulator
+        shell: bash
+        run: |
+          serial=emulator-5554
+          export ANDROID_BACKUP_DISPOSABLE_API22="$serial"
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          accel=off
+          # Use hardware acceleration when available on this disposable hosted runner.
+          if [[ -c /dev/kvm ]]; then
+            if sudo chown "$(id -u):$(id -g)" /dev/kvm && emulator -accel-check; then accel=on; fi
+          fi
+          if [[ "$accel" == off ]]; then export ANDROID_I_WANT_MY_TCG=yes; fi
+          adb start-server
+          emulator -avd ci-api22 -port 5554 -accel "$accel" -gpu swiftshader \
+            -no-window -no-audio -no-boot-anim -no-snapshot > "$RUNNER_TEMP/android-api22-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'timeout 15s adb -s "$serial" emu kill >/dev/null 2>&1 || true; kill "$emulator_pid" 2>/dev/null || true' EXIT
+          deadline=$((SECONDS + 480))
+          until [[ "$(timeout 10s adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; do
+            if ! kill -0 "$emulator_pid" 2>/dev/null || (( SECONDS >= deadline )); then
+              tail -n 100 "$RUNNER_TEMP/android-api22-emulator.log" >&2
+              exit 1
+            fi
+            sleep 5
+          done
+          # Verify the exact disposable emulator before writing the synthetic fixture.
+          [[ "$(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
+          [[ "$(adb -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r')" == 22 ]]
+          adb -s "$serial" shell mkdir -p /storage/sdcard/Documents
+          ./gradlew :foundation:test --tests 'local.androidbackup.LegacyAvdTest' --rerun
+          # JUnit assumptions are reported as skips, not failures. Demand an actual run.
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          suite = ET.parse('foundation/build/test-results/test/TEST-local.androidbackup.LegacyAvdTest.xml').getroot()
+          if int(suite.attrib['tests']) < 1 or any(int(suite.attrib[key]) for key in ('skipped', 'failures', 'errors')):
+              raise SystemExit('The API 22 integration test did not complete successfully.')
+          print(f"API 22 integration: {suite.attrib['tests']} test(s) passed with no skips.")
+          PY
+
+      - name: Upload emulator diagnostics and test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-api22-results
+          path: |
+            ${{ runner.temp }}/android-api22-emulator.log
+            foundation/build/test-results/test/
+            foundation/build/reports/tests/test/
+          if-no-files-found: warn
+          retention-days: 14

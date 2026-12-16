@@ -1,5 +1,9 @@
 # Implementation status
 
+## 2026-12-15 · CI verification
+
+Pull-request builds retain per-platform test reports and add a separate disposable API 22 AVD check for `LegacyAvdTest`, including an explicit check that JUnit did not skip the test. The main-branch packaging workflow now tests the actual merged code on each target before packaging. Hosted execution of the new configuration must pass before considering CI emulator coverage validated; physical devices and modern Android hardware remain untested. Branch protection is a repository setting, not enforced by this workflow.
+
 ## 2026-12-14 · Device validation (#32, partial)
 
 The opt-in API 22 emulator test exercised inspection, directory backup, import and a Keep both restore over local ADB on Debian 13. Independent pulls confirmed both files. APK restore was blocked at signature verification. See [validation records and reproduction steps](COMPATIBILITY.md#android-validation-records-32). No designated phone or authorized hardware results were available. The real-device checklist item remains open.
